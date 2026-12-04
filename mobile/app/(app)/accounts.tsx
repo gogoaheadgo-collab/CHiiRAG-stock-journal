@@ -4,7 +4,7 @@ import {
   StyleSheet, RefreshControl, ActivityIndicator, Alert, Modal, TextInput,
 } from 'react-native'
 import {
-  getAccounts, createAccount, deleteAccount, topupAccountFund, getTrades, getExecutions,
+  getAccounts, createAccount, deleteAccount, topupAccountFund, getTrades, getExecutionsForTrades,
   getAdminMirror, getSubscriberTrades, getSharedAccountTrades, createTrade, getStockPrice,
   searchTicker,
 } from '../../lib/api'
@@ -79,14 +79,9 @@ export default function AccountsScreen() {
       setAccounts(Array.isArray(acc) ? acc : [])
       setOwnTrades(own)
 
-      // Fetch own executions per trade
-      const ownExMap: Record<string, any[]> = {}
-      await Promise.all(own.map(async t => {
-        try {
-          const exs = await getExecutions(t.id)
-          ownExMap[t.id] = Array.isArray(exs) ? exs : []
-        } catch { ownExMap[t.id] = [] }
-      }))
+      // Fetch own executions for all trades in one batched request
+      const ownExMap: Record<string, any[]> = await getExecutionsForTrades(own.map(t => t.id)).catch(() => ({}))
+      own.forEach(t => { if (!ownExMap[t.id]) ownExMap[t.id] = [] })
       setOwnExecsMap(ownExMap)
 
       let allOpenTrades: any[] = own.filter(t => t.status === 'OPEN')

@@ -4,7 +4,7 @@ import {
   RefreshControl, ActivityIndicator, TextInput,
 } from 'react-native'
 import {
-  getTrades, getExecutions, getStockPrice, getAdminMirror,
+  getTrades, getExecutionsForTrades, getStockPrice, getAdminMirror,
   getSubscriberTrades, getSharedAccountTrades,
 } from '../../lib/api'
 import { useAuth } from '../../context/AuthContext'
@@ -64,12 +64,10 @@ export default function TradesScreen() {
       const tradesRaw = await getTrades()
       const ownTrades: any[] = Array.isArray(tradesRaw) ? tradesRaw : []
 
-      const ownItems: TradeItem[] = await Promise.all(
-        ownTrades.map(async t => {
-          const exs = await getExecutions(t.id).catch(() => [])
-          return { trade: t, execs: Array.isArray(exs) ? exs : [], source: 'own' as Source }
-        })
-      )
+      const ownExMap: Record<string, any[]> = await getExecutionsForTrades(ownTrades.map(t => t.id)).catch(() => ({}))
+      const ownItems: TradeItem[] = ownTrades.map(t => ({
+        trade: t, execs: ownExMap[t.id] || [], source: 'own' as Source,
+      }))
 
       let allItems: TradeItem[] = [...ownItems]
 

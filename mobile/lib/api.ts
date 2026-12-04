@@ -42,6 +42,29 @@ export const getExecutions = async (trade_id: string) => {
   if (error) throw new Error(error.message)
   return data || []
 }
+// Fetch executions for many trades in a few requests (chunks of 200 ids)
+// instead of one request per trade. Returns a map of trade_id -> executions,
+// each list ordered by date ascending, same as getExecutions.
+export const getExecutionsForTrades = async (trade_ids: string[]): Promise<Record<string, any[]>> => {
+  const map: Record<string, any[]> = {}
+  trade_ids.forEach(id => { map[id] = [] })
+  if (trade_ids.length === 0) return map
+  const { data: { session } } = await supabase.auth.getSession()
+  if (!session) throw new Error('Not authenticated')
+  const batchSize = 200
+  for (let i = 0; i < trade_ids.length; i += batchSize) {
+    const { data, error } = await supabase.from('executions').select('*')
+      .in('trade_id', trade_ids.slice(i, i + batchSize))
+      .eq('user_id', session.user.id)
+      .order('date', { ascending: true })
+    if (error) throw new Error(error.message)
+    ;(data || []).forEach((e: any) => {
+      if (map[e.trade_id]) map[e.trade_id].push(e)
+      else map[e.trade_id] = [e]
+    })
+  }
+  return map
+}
 export const createExecution = (body: any)        => apiFetch('executions', { method: 'POST', body: JSON.stringify(body) })
 export const deleteExecution = (id: string)       => apiFetch('executions', { method: 'DELETE', body: JSON.stringify({ id }) })
 
