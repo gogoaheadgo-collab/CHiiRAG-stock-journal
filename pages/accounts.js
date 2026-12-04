@@ -469,19 +469,6 @@ export default function AccountsPage() {
     }
   }, [session, isAdmin, loadMirroredAccounts])
 
-  useEffect(() => {
-    if (!isAdmin || mirroredAccounts.length === 0) return
-    const channel = supabase.channel('mirrored-trades-changes')
-      .on('postgres_changes', { event:'*', schema:'public', table:'trades' }, () => {
-        mirroredAccounts.forEach(m => loadMirroredTrades(m.subscriber_id))
-      })
-      .on('postgres_changes', { event:'*', schema:'public', table:'executions' }, () => {
-        mirroredAccounts.forEach(m => loadMirroredTrades(m.subscriber_id))
-      })
-      .subscribe()
-    return () => supabase.removeChannel(channel)
-  }, [isAdmin, mirroredAccounts, loadMirroredTrades])
-
   const fetchPrice = useCallback(async (ticker) => {
     try {
       const res = await fetch(`/api/stock/${ticker}`)
