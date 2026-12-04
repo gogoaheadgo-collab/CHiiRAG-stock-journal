@@ -29,7 +29,7 @@
         "backgroundColor": "#0f0f0f"
       },
       "package": "com.smk.stockjournal",
-      "versionCode": 7,
+      "versionCode": 8,
       "intentFilters": [
         {
           "action": "VIEW",
