@@ -17,7 +17,7 @@ const EMPTY = {
   conviction: '',
 }
 
-export default function AddTradeModal({ session, onClose, onAdd, isAdmin, activeAccount }) {
+export default function AddTradeModal({ session, onClose, onAdd, isAdmin, activeAccount, accountsOverride, forName }) {
   const [form, setForm] = useState(EMPTY)
   const [accounts, setAccounts] = useState([])
   const [newAccount, setNewAccount] = useState('')
@@ -81,6 +81,13 @@ export default function AddTradeModal({ session, onClose, onAdd, isAdmin, active
   const toggleChecklistItem = (id) => setChecklistChecks(prev => ({ ...prev, [id]: !prev[id] }))
 
   const fetchAccounts = async () => {
+    if (accountsOverride) {
+      // Admin entering a trade for a subscriber: use the subscriber's accounts
+      setAccounts(accountsOverride)
+      const pick = accountsOverride.find(a => a.name === activeAccount) ? activeAccount : accountsOverride[0]?.name
+      if (pick) setForm(f => ({ ...f, account: pick }))
+      return
+    }
     const token = getToken()
     if (!token) return
     const res = await fetch('/api/accounts', { headers: { Authorization: `Bearer ${token}` } })
@@ -267,7 +274,7 @@ export default function AddTradeModal({ session, onClose, onAdd, isAdmin, active
         {/* Header */}
         <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', marginBottom:'20px' }}>
           <div>
-            <div className="modal-title" style={{ marginBottom:'2px' }}>New Trade Entry</div>
+            <div className="modal-title" style={{ marginBottom:'2px' }}>New Trade Entry{forName ? ` — ${forName}` : ''}</div>
             <div style={{ fontSize:'10px', color:'var(--muted)' }}>Fields marked * are required</div>
           </div>
           <button onClick={onClose} style={{ background:'none', border:'none', color:'var(--muted)', cursor:'pointer', fontSize:'20px', lineHeight:1 }}>×</button>
@@ -287,9 +294,9 @@ export default function AddTradeModal({ session, onClose, onAdd, isAdmin, active
                   <option value="">— Select Account —</option>
                   {accounts.map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
                 </select>
-                <button type="button" onClick={() => setShowAddAccount(v=>!v)} className="btn btn-ghost" style={{ padding:'7px 12px', fontSize:'11px', whiteSpace:'nowrap' }}>
+                {!accountsOverride && <button type="button" onClick={() => setShowAddAccount(v=>!v)} className="btn btn-ghost" style={{ padding:'7px 12px', fontSize:'11px', whiteSpace:'nowrap' }}>
                   {showAddAccount ? 'Cancel' : '+ Add'}
-                </button>
+                </button>}
               </div>
               {showAddAccount && (
                 <div style={{ marginTop:'8px', padding:'12px', background:'var(--bg)', borderRadius:'4px', border:'1px solid var(--border)' }}>

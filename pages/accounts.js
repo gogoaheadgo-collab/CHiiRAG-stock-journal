@@ -22,7 +22,7 @@ function triggerCSVDownload(csvContent, filename) {
   window.document.body.removeChild(link)
   window.URL.revokeObjectURL(url)
 }
-function MirroredView({ mirrorInfo, mTrades, mExecs, mExecsMap, mirrorFilter, setMirrorFilter, livePrices, toINRd, toINR, loadMirroredTrades, activeMirror, selectedMonth, setSelectedMonth }) {
+function MirroredView({ mirrorInfo, mTrades, mExecs, mExecsMap, mirrorFilter, setMirrorFilter, livePrices, toINRd, toINR, loadMirroredTrades, activeMirror, selectedMonth, setSelectedMonth, canEdit = false, session, onNewEntry, onEditTrade, onAddExec, onDeleteExec, onAutoClose }) {
   const mColumns = React.useMemo(() => [
     { key: 'ticker', filterable: true, sortable: true },
     { key: 'account', filterable: true, sortable: true },
@@ -67,7 +67,12 @@ function MirroredView({ mirrorInfo, mTrades, mExecs, mExecsMap, mirrorFilter, se
         <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'14px', flexWrap:'wrap', gap:'8px' }}>
           <div style={{ display:'flex', alignItems:'center', gap:'10px' }}>
             <span style={{ fontSize:'13px', fontWeight:700, color:'var(--gold)', fontFamily:'DM Mono, monospace' }}>{mirrorInfo?.subscriber_name}'s Portfolio</span>
-            <span style={{ fontSize:'10px', background:'rgba(245,158,11,0.1)', color:'var(--gold)', padding:'2px 8px', borderRadius:'4px', fontFamily:'DM Mono, monospace' }}>READ ONLY · LIVE SYNC</span>
+            <span style={{ fontSize:'10px', background:'rgba(245,158,11,0.1)', color:'var(--gold)', padding:'2px 8px', borderRadius:'4px', fontFamily:'DM Mono, monospace' }}>{canEdit ? 'ADMIN EDIT · LIVE SYNC' : 'READ ONLY · LIVE SYNC'}</span>
+            {canEdit && (
+              <button onClick={onNewEntry} style={{ padding:'4px 12px', background:'var(--accent)', border:'none', color:'#fff', borderRadius:'4px', cursor:'pointer', fontSize:'10px', fontFamily:'DM Mono, monospace', fontWeight:700 }}>
+                + New Entry
+              </button>
+            )}
 
           </div>
           <div style={{ display:'flex', gap:'6px', alignItems:'center' }}>
@@ -188,6 +193,10 @@ function MirroredView({ mirrorInfo, mTrades, mExecs, mExecsMap, mirrorFilter, se
                             <span className="tk-name">{trade.ticker}</span>
                             <div className="tk-badges">
                               <span className={trade.direction==='LONG'?'dir-long':'dir-short'}>{trade.direction}</span>
+                              {canEdit && (
+                                <button title="Edit trade" onClick={e => { e.stopPropagation(); onEditTrade(trade) }}
+                                  style={{ background:'none', border:'1px solid var(--border)', borderRadius:'4px', color:'var(--muted)', cursor:'pointer', fontSize:'10px', padding:'0 5px', lineHeight:'16px' }}>✎</button>
+                              )}
                             </div>
                           </div>
                         </td>
@@ -213,7 +222,10 @@ function MirroredView({ mirrorInfo, mTrades, mExecs, mExecsMap, mirrorFilter, se
                       {expandedTrade === trade.id && (
                         <tr>
                           <td colSpan={12} style={{ padding:0, background:'var(--surface)', borderBottom:'2px solid var(--accent)' }}>
-                            <ExecutionPanel trade={trade} executions={mExecsMap[trade.id]||[]} isReadOnly={true} onAdd={()=>{}} onDelete={()=>{}} onAutoClose={()=>{}} />
+                            <ExecutionPanel trade={trade} executions={mExecsMap[trade.id]||[]} isReadOnly={!canEdit} session={session}
+                              onAdd={canEdit ? (exec) => onAddExec(trade.id, exec) : ()=>{}}
+                              onDelete={canEdit ? (execId) => onDeleteExec(execId, trade.id) : ()=>{}}
+                              onAutoClose={canEdit ? (updates) => onAutoClose(trade.id, updates) : ()=>{}} />
                           </td>
                         </tr>
                       )}
@@ -367,6 +379,9 @@ export default function AccountsPage() {
   const [activeMirror, setActiveMirror] = useState(null)
   const [activeMirrorAccount, setActiveMirrorAccount] = useState(null)
   const [mirrorFilter, setMirrorFilter] = useState('ALL')
+  const [mirroredAcctLists, setMirroredAcctLists] = useState({}) // subscriber_id → accounts[]
+  const [showMirrorAdd, setShowMirrorAdd] = useState(false)
+  const [mirrorEditingTrade, setMirrorEditingTrade] = useState(null)
   const [selectedMonth, setSelectedMonth] = useState(null) // 'YYYY-MM' or null=ALL
   const [newAccountFund, setNewAccountFund] = useState('')
   const [fundModal, setFundModal] = useState(null) // { id, name, current }
@@ -406,6 +421,7 @@ export default function AccountsPage() {
     if (data.trades) {
       setMirroredTrades(prev => ({ ...prev, [subscriber_id]: data.trades }))
       setMirroredExecs(prev => ({ ...prev, [subscriber_id]: data.executions || [] }))
+      setMirroredAcctLists(prev => ({ ...prev, [subscriber_id]: data.accounts || [] }))
       const tickers = [...new Set(data.trades.filter(t=>t.status==='OPEN').map(t=>t.ticker))]
       tickers.forEach(async ticker => {
         try {
@@ -551,6 +567,37 @@ export default function AccountsPage() {
     const token = await getToken()
     await fetch('/api/trades', { method:'PUT', headers:{ 'Content-Type':'application/json', Authorization:`Bearer ${token}` }, body:JSON.stringify({ id:tradeId, ...updates }) })
     await loadData()
+  }
+
+  // ── Admin actions inside a subscriber's (mirrored) account ──
+  const subscriberOp = async (method, body) => {
+    const token = await getToken()
+    const res = await fetch('/api/admin/subscriber-trade-ops', { method, headers:{ 'Content-Type':'application/json', Authorization:`Bearer ${token}` }, body:JSON.stringify({ user_id: activeMirror, ...body }) })
+    let data
+    try { data = await res.json() } catch { throw new Error('Server error') }
+    if (!res.ok || data.error) throw new Error(data.error || 'Request failed')
+    return data
+  }
+  const mirrorAddTrade = async (tradeData) => {
+    await subscriberOp('POST', { entity:'trade', ...tradeData })
+    await loadMirroredTrades(activeMirror)
+  }
+  const mirrorEditTrade = async (updates) => {
+    await subscriberOp('PUT', { entity:'trade', id: mirrorEditingTrade.id, ...updates })
+    setMirrorEditingTrade(null)
+    await loadMirroredTrades(activeMirror)
+  }
+  const mirrorAddExec = async (tradeId, exec) => {
+    await subscriberOp('POST', { entity:'execution', trade_id: tradeId, ...exec })
+    await loadMirroredTrades(activeMirror)
+  }
+  const mirrorDeleteExec = async (execId) => {
+    await subscriberOp('DELETE', { entity:'execution', id: execId })
+    await loadMirroredTrades(activeMirror)
+  }
+  const mirrorAutoClose = async (tradeId, updates) => {
+    await subscriberOp('PUT', { entity:'trade', id: tradeId, ...updates })
+    await loadMirroredTrades(activeMirror)
   }
 
   const handleDelete = async (id) => {
@@ -968,6 +1015,13 @@ export default function AccountsPage() {
             activeMirror={activeMirror}
             selectedMonth={selectedMonth}
             setSelectedMonth={setSelectedMonth}
+            canEdit={isAdmin}
+            session={session}
+            onNewEntry={() => setShowMirrorAdd(true)}
+            onEditTrade={t => setMirrorEditingTrade(t)}
+            onAddExec={mirrorAddExec}
+            onDeleteExec={mirrorDeleteExec}
+            onAutoClose={mirrorAutoClose}
           />
           </>
         ) : activeShared ? (
@@ -1250,6 +1304,15 @@ export default function AccountsPage() {
         </div>
       )}
       {showAdd && <AddTradeModal session={session} onClose={() => setShowAdd(false)} onAdd={handleAddTrade} isAdmin={isAdmin} activeAccount={activeAccount} />}
+      {showMirrorAdd && activeMirror && (() => {
+        const subAccts = mirroredAcctLists[activeMirror] || []
+        const known = new Set(subAccts.map(a => a.name))
+        const extra = [...new Set((mirroredTrades[activeMirror] || []).map(t => t.account).filter(n => n && !known.has(n)))].map(n => ({ id: `t-${n}`, name: n }))
+        return <AddTradeModal session={session} onClose={() => setShowMirrorAdd(false)} onAdd={mirrorAddTrade} isAdmin={isAdmin}
+          activeAccount={activeMirrorAccount} accountsOverride={[...subAccts, ...extra]}
+          forName={mirroredAccounts.find(m => m.subscriber_id === activeMirror)?.subscriber_name} />
+      })()}
+      {mirrorEditingTrade && <EditTradeModal trade={mirrorEditingTrade} onClose={() => setMirrorEditingTrade(null)} onSave={mirrorEditTrade} session={session} isAdmin={isAdmin} />}
       {editingTrade && <EditTradeModal trade={editingTrade} onClose={() => setEditingTrade(null)} onSave={handleEdit} session={session} isAdmin={isAdmin} />}
     </>
   )
