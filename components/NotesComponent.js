@@ -15,7 +15,6 @@ function NavPill({ active, isAdmin }) {
       { label:'All Trades', path:'/all-trades' },
     ] : []),
     { label:'Revenue Sharing', path:'/revenue-sharing' },
-    { label:'Alerts', path:'/alerts' },
     { label:'Notes', path:'/notes' },
   ]
   return (

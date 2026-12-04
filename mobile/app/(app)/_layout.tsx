@@ -14,7 +14,6 @@ const ALL_TABS = [
   { name: 'accounts',    label: 'Accounts',    icon: '💼', adminOnly: false },
   { name: 'trades',      label: 'All Trades',  icon: '📈', adminOnly: false },
   { name: 'notes',       label: 'Notes',       icon: '📝', adminOnly: false },
-  { name: 'alerts',      label: 'Alerts',      icon: '🔔', adminOnly: false },
   { name: 'bank',        label: 'Bank',        icon: '🏦', adminOnly: false },
   { name: 'revenue',     label: 'Revenue',     icon: '💰', adminOnly: true  },
   { name: 'subscribers', label: 'Subscribers', icon: '👥', adminOnly: true  },
@@ -149,7 +148,6 @@ export default function AppLayout() {
         <Tabs.Screen name="accounts"    />
         <Tabs.Screen name="trades"      />
         <Tabs.Screen name="notes"       />
-        <Tabs.Screen name="alerts"      />
         <Tabs.Screen name="bank"        />
         <Tabs.Screen name="revenue"     options={{ href: isAdmin ? undefined : null }} />
         <Tabs.Screen name="subscribers" options={{ href: isAdmin ? undefined : null }} />

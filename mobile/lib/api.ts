@@ -87,11 +87,6 @@ export const getNotes      = (params?: { date?: string; search?: string; shared?
 }
 export const saveNote      = (body: any) => apiFetch('notes', { method: 'POST', body: JSON.stringify(body) })
 
-// ── Price Alerts ─────────────────────────────────────────────────────────────
-export const getPriceAlerts    = ()          => apiFetch('price-alerts')
-export const createPriceAlert  = (body: any) => apiFetch('price-alerts', { method: 'POST', body: JSON.stringify(body) })
-export const deletePriceAlert  = (id: string) => apiFetch('price-alerts', { method: 'DELETE', body: JSON.stringify({ id }) })
-
 // ── Ticker Search ────────────────────────────────────────────────────────────
 export const searchTicker = (q: string) => apiFetch(`ticker-search?q=${encodeURIComponent(q)}`)
 
