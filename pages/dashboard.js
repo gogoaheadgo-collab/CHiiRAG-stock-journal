@@ -20,16 +20,6 @@ function StatCard({ label, value, sub, color }) {
   )
 }
 
-function MetricTile({ label, value, color, sub }) {
-  return (
-    <div style={{ padding:'10px 12px', background:'var(--bg)', borderRadius:'5px', border:'1px solid var(--border)', minWidth:0 }}>
-      <div style={{ fontSize:'9px', color:'var(--muted)', letterSpacing:'0.1em', textTransform:'uppercase', marginBottom:'5px', fontFamily:'DM Mono, monospace', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{label}</div>
-      <div style={{ fontSize:'13px', fontWeight:700, fontFamily:"'DM Mono', monospace", color: color || 'var(--text)', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{value}</div>
-      {sub && <div style={{ fontSize:'9px', color:'var(--muted)', marginTop:'3px', fontFamily:'DM Mono, monospace' }}>{sub}</div>}
-    </div>
-  )
-}
-
 function PnLCalendar({ trades, allExecs, resultAnnouncements = [] }) {
   const [month, setMonth] = useState(new Date())
   const [selectedCalDay, setSelectedCalDay] = useState(null)
@@ -783,51 +773,6 @@ export default function Dashboard() {
     return { score: Math.round(score), grade }
   }, [perfMetrics])
 
-  // ── DISCIPLINE ANALYSIS (checklist / exit reason / conviction) ──
-  const disciplineAnalysis = useMemo(() => {
-    const closedAll = tradesWithRealised.filter(t => t.status === 'CLOSED' && (!rangeStart || (t.exit_date && t.exit_date.slice(0,10) >= rangeStart && t.exit_date.slice(0,10) <= rangeEnd)))
-    const getRealisedPnL = (t) => {
-      const te = allExecs.filter(e => e.trade_id === t.id)
-      if (te.length > 0) return te.reduce((s, e) => s + (Number(e.price) - Number(t.entry_price)) * Number(e.quantity), 0)
-      if (t.exit_price) return (Number(t.exit_price) - Number(t.entry_price)) * Number(t.quantity)
-      return 0
-    }
-    const withPnL = closedAll.map(t => ({ ...t, _pnl: getRealisedPnL(t) }))
-    const bucketStats = (list) => ({
-      count: list.length,
-      winRatePct: list.length > 0 ? (list.filter(t => t._pnl > 0).length / list.length * 100) : 0,
-      avgPnL: list.length > 0 ? list.reduce((s, t) => s + t._pnl, 0) / list.length : 0,
-    })
-
-    const checklistBuckets = [
-      { key: 'followed', label: 'Followed', ...bucketStats(withPnL.filter(t => t.checklist_pass_rate === 100)) },
-      { key: 'skipped', label: 'Skipped Some', ...bucketStats(withPnL.filter(t => t.checklist_pass_rate != null && t.checklist_pass_rate < 100)) },
-      { key: 'none', label: 'No Checklist', ...bucketStats(withPnL.filter(t => t.checklist_pass_rate == null)) },
-    ].filter(b => b.count > 0)
-
-    const reasonMap = {}
-    withPnL.forEach(t => {
-      const reason = t.exit_reason || 'Not Recorded'
-      if (!reasonMap[reason]) reasonMap[reason] = []
-      reasonMap[reason].push(t)
-    })
-    const exitReasonBuckets = Object.entries(reasonMap).map(([reason, list]) => ({
-      key: reason, label: reason, isDiscretionary: reason === 'Discretionary', ...bucketStats(list),
-    }))
-
-    const convMap = {}
-    withPnL.forEach(t => {
-      const c = t.conviction != null ? String(t.conviction) : 'Not Recorded'
-      if (!convMap[c]) convMap[c] = []
-      convMap[c].push(t)
-    })
-    const convictionBuckets = ['1', '2', '3', '4', '5', 'Not Recorded']
-      .map(k => ({ key: k, label: k === 'Not Recorded' ? k : `${k} ★`, ...bucketStats(convMap[k] || []) }))
-      .filter(b => b.count > 0)
-
-    return { checklistBuckets, exitReasonBuckets, convictionBuckets }
-  }, [tradesWithRealised, allExecs, rangeStart, rangeEnd])
-
   const periodLabel = selectedFY === 'ALL' ? 'All Time'
     : selectedMonth !== 'ALL' ? (monthOptions.find(m => m.value === selectedMonth)?.label || selectedFY)
     : selectedQuarter !== 'ALL' ? `Q${selectedQuarter} ${selectedFY}`
@@ -1296,120 +1241,6 @@ export default function Dashboard() {
               </div>
             )}
 
-            {/* PERFORMANCE METRICS */}
-            {closedTrades.length > 0 && (() => {
-              const pm = perfMetrics
-              const MI = ({ label, value, color, sub }) => (
-                <div style={{ padding:'10px 12px', background:'var(--bg)', borderRadius:'5px', border:'1px solid var(--border)', minWidth:0 }}>
-                  <div style={{ fontSize:'9px', color:'var(--muted)', letterSpacing:'0.1em', textTransform:'uppercase', marginBottom:'5px', fontFamily:'DM Mono, monospace', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{label}</div>
-                  <div style={{ fontSize:'13px', fontWeight:700, fontFamily:"'DM Mono', monospace", color: color || 'var(--text)', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{value}</div>
-                  {sub && <div style={{ fontSize:'9px', color:'var(--muted)', marginTop:'3px', fontFamily:'DM Mono, monospace' }}>{sub}</div>}
-                </div>
-              )
-              const bullBear = v => v >= 0 ? 'var(--bull)' : 'var(--bear)'
-              const sign = v => v >= 0 ? '+' : '−'
-              const rs = v => `${sign(v)}Rs.${fmtINR(Math.abs(v))}`
-              return (
-                <div style={{ background:'var(--surface)', border:'1px solid var(--border)', borderRadius:'8px', padding:'20px' }}>
-                  <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'13px', color:'var(--text)', marginBottom:'16px', display:'flex', alignItems:'center', gap:'8px' }}>
-                    Performance Metrics
-                    <span style={{ fontSize:'10px', background:'var(--accent-dim)', color:'var(--accent)', padding:'2px 8px', borderRadius:'4px', fontFamily:'DM Mono, monospace' }}>{pm.totalClosed} closed trades</span>
-                    {pm.slCount > 0 && <span style={{ fontSize:'10px', background:'rgba(245,158,11,0.1)', color:'var(--gold)', padding:'2px 8px', borderRadius:'4px', fontFamily:'DM Mono, monospace' }}>{pm.slCount}/{pm.totalClosed} with SL</span>}
-                  </div>
-
-                  {/* Row 1: Trade P&L */}
-                  <div style={{ fontSize:'10px', color:'var(--muted)', fontFamily:'DM Mono, monospace', letterSpacing:'0.1em', textTransform:'uppercase', marginBottom:'8px', marginTop:'4px' }}>Trade P&L</div>
-                  <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))', gap:'8px', marginBottom:'16px' }}>
-                    <MI label="Best Trade" value={rs(pm.bestTrade)} color="var(--bull)" />
-                    <MI label="Worst Trade" value={rs(pm.worstTrade)} color="var(--bear)" />
-                    <MI label="Avg Winning Trade" value={rs(pm.avgWin)} color="var(--bull)" sub={`${pm.winCount} wins`} />
-                    <MI label="Avg Losing Trade" value={rs(pm.avgLoss)} color="var(--bear)" sub={`${pm.lossCount} losses`} />
-                    <MI label="Expectancy" value={rs(pm.expectancy)} color={bullBear(pm.expectancy)} sub="per trade avg" />
-                  </div>
-
-                  {/* Row 2: Ratios */}
-                  <div style={{ fontSize:'10px', color:'var(--muted)', fontFamily:'DM Mono, monospace', letterSpacing:'0.1em', textTransform:'uppercase', marginBottom:'8px' }}>Ratios & Edge</div>
-                  <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))', gap:'8px', marginBottom:'16px' }}>
-                    <MI label="Win Rate" value={`${pm.winRatePct.toFixed(1)}%`} color="var(--accent)" sub={`${pm.winCount}W · ${pm.lossCount}L`} />
-                    <MI label="Profit Factor" value={pm.profitFactor === Infinity ? '∞' : pm.profitFactor.toFixed(2)} color={pm.profitFactor >= 1 ? 'var(--bull)' : 'var(--bear)'} sub="gross profit / loss" />
-                    <MI label="Payoff Ratio" value={`1 : ${pm.payoffRatio.toFixed(2)}`} sub="avg win / avg loss" />
-                    <MI label="Breakeven Win Rate" value={`${pm.breakevenWR.toFixed(1)}%`} color="var(--muted)" sub={`edge: ${(pm.winRatePct - pm.breakevenWR).toFixed(1)}%`} />
-                    {pm.avgRMultiple !== null && (
-                      <MI label="Avg R-Multiple" value={`${pm.avgRMultiple >= 0 ? '+' : ''}${pm.avgRMultiple.toFixed(2)}R`} color={bullBear(pm.avgRMultiple)} sub={`${pm.slCount} of ${pm.totalClosed} with SL`} />
-                    )}
-                  </div>
-
-                  {/* Row 3: Risk */}
-                  <div style={{ fontSize:'10px', color:'var(--muted)', fontFamily:'DM Mono, monospace', letterSpacing:'0.1em', textTransform:'uppercase', marginBottom:'8px' }}>Risk & Streaks</div>
-                  <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))', gap:'8px', marginBottom:'16px' }}>
-                    <MI label="Max Drawdown" value={pm.maxDrawdown > 0 ? `−Rs.${fmtINR(pm.maxDrawdown)}` : '—'} color="var(--bear)" sub="peak to trough" />
-                    <MI label="Largest Winning Day" value={pm.bestDay > 0 ? rs(pm.bestDay) : '—'} color="var(--bull)" />
-                    <MI label="Largest Losing Day" value={pm.worstDay < 0 ? rs(pm.worstDay) : '—'} color="var(--bear)" />
-                    <MI label="Max Consec. Wins" value={pm.maxConsWins} color="var(--bull)" />
-                    <MI label="Max Consec. Losses" value={pm.maxConsLosses} color="var(--bear)" />
-                    <MI label="Current Streak" value={pm.streakType ? `${pm.currentStreak}${pm.streakType}` : '—'} color={pm.streakType === 'W' ? 'var(--bull)' : pm.streakType === 'L' ? 'var(--bear)' : 'var(--muted)'} />
-                  </div>
-
-                  {/* Row 4: Timing */}
-                  <div style={{ fontSize:'10px', color:'var(--muted)', fontFamily:'DM Mono, monospace', letterSpacing:'0.1em', textTransform:'uppercase', marginBottom:'8px' }}>Holding Duration</div>
-                  <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))', gap:'8px' }}>
-                    <MI label="Avg Hold (Winners)" value={pm.fmtDur(pm.avgWinHold)} color="var(--bull)" sub={`${pm.winCount} trades`} />
-                    <MI label="Avg Hold (Losers)" value={pm.fmtDur(pm.avgLossHold)} color="var(--bear)" sub={`${pm.lossCount} trades`} />
-                    <MI label="Avg Time in Trade" value={pm.fmtDur(pm.avgAllHold)} sub="all closed trades" />
-                  </div>
-                </div>
-              )
-            })()}
-
-            {/* CHECKLIST DISCIPLINE */}
-            {disciplineAnalysis.checklistBuckets.length > 0 && (
-              <div style={{ background:'var(--surface)', border:'1px solid var(--border)', borderRadius:'8px', padding:'20px', marginTop:'20px' }}>
-                <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'13px', color:'var(--text)', marginBottom:'16px' }}>Checklist Discipline</div>
-                {disciplineAnalysis.checklistBuckets.map(b => (
-                  <div key={b.key} style={{ marginBottom:'12px' }}>
-                    <div style={{ fontSize:'10px', color:'var(--text)', fontFamily:'DM Mono, monospace', letterSpacing:'0.08em', textTransform:'uppercase', fontWeight:700, marginBottom:'8px' }}>
-                      {b.label} <span style={{ color:'var(--muted)', fontWeight:400, textTransform:'none', letterSpacing:'normal' }}>· {b.count} trade{b.count>1?'s':''}</span>
-                    </div>
-                    <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))', gap:'8px' }}>
-                      <MetricTile label="Win Rate" value={`${b.winRatePct.toFixed(1)}%`} color="var(--accent)" />
-                      <MetricTile label="Avg Realised P&L" value={`${b.avgPnL>=0?'+':'−'}Rs.${fmtINR(Math.abs(b.avgPnL))}`} color={b.avgPnL>=0?'var(--bull)':'var(--bear)'} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* EXIT REASON PERFORMANCE */}
-            {disciplineAnalysis.exitReasonBuckets.length > 0 && (
-              <div style={{ background:'var(--surface)', border:'1px solid var(--border)', borderRadius:'8px', padding:'20px', marginTop:'20px' }}>
-                <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'13px', color:'var(--text)', marginBottom:'16px' }}>Exit Reason Performance</div>
-                {disciplineAnalysis.exitReasonBuckets.map(b => (
-                  <div key={b.key} style={{ marginBottom:'12px' }}>
-                    <div style={{ fontSize:'10px', color: b.isDiscretionary ? 'var(--gold)' : 'var(--text)', fontFamily:'DM Mono, monospace', letterSpacing:'0.08em', textTransform:'uppercase', fontWeight:700, marginBottom:'8px', display:'flex', alignItems:'center', gap:'8px' }}>
-                      <span>{b.label}</span>
-                      {b.isDiscretionary && <span style={{ fontSize:'8px', background:'rgba(245,158,11,0.1)', color:'var(--gold)', padding:'1px 6px', borderRadius:'3px', fontWeight:700, textTransform:'uppercase' }}>Discretionary</span>}
-                      <span style={{ color:'var(--muted)', fontWeight:400, textTransform:'none', letterSpacing:'normal' }}>· {b.count} trade{b.count>1?'s':''}</span>
-                    </div>
-                    <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))', gap:'8px' }}>
-                      <MetricTile label="Win Rate" value={`${b.winRatePct.toFixed(1)}%`} color="var(--accent)" />
-                      <MetricTile label="Avg Realised P&L" value={`${b.avgPnL>=0?'+':'−'}Rs.${fmtINR(Math.abs(b.avgPnL))}`} color={b.avgPnL>=0?'var(--bull)':'var(--bear)'} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* CONVICTION CORRELATION */}
-            {disciplineAnalysis.convictionBuckets.length > 0 && (
-              <div style={{ background:'var(--surface)', border:'1px solid var(--border)', borderRadius:'8px', padding:'20px', marginTop:'20px' }}>
-                <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'13px', color:'var(--text)', marginBottom:'16px' }}>Conviction Correlation</div>
-                <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))', gap:'8px' }}>
-                  {disciplineAnalysis.convictionBuckets.map(b => (
-                    <MetricTile key={b.key} label={`${b.label} · ${b.count} trade${b.count>1?'s':''}`} value={`${b.avgPnL>=0?'+':'−'}Rs.${fmtINR(Math.abs(b.avgPnL))}`} color={b.avgPnL>=0?'var(--bull)':'var(--bear)'} sub={`${b.winRatePct.toFixed(1)}% win rate`} />
-                  ))}
-                </div>
-              </div>
-            )}
           </>
         )}
       </main>

@@ -4,21 +4,7 @@ import { useRouter } from 'next/router'
 import { supabase } from '../lib/supabase'
 import { differenceInDays } from 'date-fns'
 import Sidebar from '../components/Sidebar'
-import { useTableFilter, FilterDropdown } from '../components/TableFilter'
-
-function triggerCSVDownload(csvContent, filename) {
-  if (typeof window === 'undefined') return
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
-  const url = window.URL.createObjectURL(blob)
-  const link = window.document.createElement('a')
-  link.setAttribute('href', url)
-  link.setAttribute('download', filename)
-  link.style.display = 'none'
-  window.document.body.appendChild(link)
-  link.click()
-  window.document.body.removeChild(link)
-  window.URL.revokeObjectURL(url)
-}
+import { FilterDropdown } from '../components/TableFilter'
 
 const ADMIN_EMAIL = 'gogoaheadgo@gmail.com'
 const toINR = n => Number(n||0).toLocaleString('en-IN', { maximumFractionDigits:0 })
@@ -111,7 +97,6 @@ export default function AllTradesPage() {
   const [tkFilterOpen, setTkFilterOpen] = useState(false)
   const [tkFilterPos, setTkFilterPos] = useState({ top:0, left:0 })
   const [tickerSearchQuery, setTickerSearchQuery] = useState('')
-  const [tradesSearchQuery, setTradesSearchQuery] = useState('')
   const [importModal, setImportModal] = useState(null)
   const [importing, setImporting] = useState(false)
 
@@ -182,10 +167,18 @@ export default function AllTradesPage() {
     alert(`Imported ${count} of ${total} trades successfully.`)
   }
 
-  const downloadCSV = () => {
-    const list = tf.statusFilter==='ALL' ? allRows : allRows.filter(r=>r.trade.status===tf.statusFilter)
+  // Excel export: "All Trades" sheet + one sheet per account. Follows the Ticker Summary's Open/Closed filter and search.
+  const downloadExcel = async () => {
+    const q = tickerSearchQuery.trim().toLowerCase()
+    const list = allRows
+      .filter(r => tickerStatusFilter === 'ALL' || r.trade.status === tickerStatusFilter)
+      .filter(r => !q || r.trade.ticker.toLowerCase().includes(q))
+      .sort((a,b) => String(a.trade.entry_date).localeCompare(String(b.trade.entry_date)) || a.trade.ticker.localeCompare(b.trade.ticker))
+    if (!list.length) { alert('No trades to download for this filter.'); return }
     const headers = ['Ticker','Direction','Account','Entry Date','Entry Price','Exit Price','Qty','Curr Qty','Investment','Actual Inv','MTF Rate%','MTF Accrued','Unrealised P&L','Realised P&L','Return%','Status','Avg Hold Days','SL Price','R-Multiple','MFE (R)','MAE (R)']
-    const rows = list.map(({trade, execMap: rowExecMap}) => {
+    const numOrNull = v => v === '' || v === null || v === undefined || isNaN(Number(v)) ? null : Number(v)
+    const acctLabel = ({ trade, isSub, subName }) => isSub ? `${subName} / ${trade.account || ''}` : (trade.account || '')
+    const toRow = ({ trade, execMap: rowExecMap, isSub, subName }) => {
       const exs = rowExecMap?.[trade.id] || []
       const sold = exs.reduce((s,e) => s + Number(e.quantity), 0)
       const orig = Number(trade.quantity) || 0
@@ -196,14 +189,14 @@ export default function AllTradesPage() {
       const mtfBase = actualInv > 0 ? investment - actualInv : 0
       const lp = livePrices[trade.ticker]?.price
       const unrealised = trade.status==='OPEN' && lp && curr > 0
-        ? (trade.direction==='LONG' ? (lp-entry)*curr : (entry-lp)*curr) : ''
+        ? (trade.direction==='LONG' ? (lp-entry)*curr : (entry-lp)*curr) : null
       const realised = exs.length > 0
         ? exs.reduce((s,e) => s + (Number(e.price)-entry)*Number(e.quantity), 0)
         : (Number(trade.realized_gains) || 0)
-      const exitPrice = exs.length > 0
-        ? (exs.reduce((s,e) => s + Number(e.price)*Number(e.quantity), 0) / sold).toFixed(2)
-        : (trade.exit_price || '')
-      let mtfAccrued = ''
+      const exitPrice = exs.length > 0 && sold > 0
+        ? exs.reduce((s,e) => s + Number(e.price)*Number(e.quantity), 0) / sold
+        : numOrNull(trade.exit_price)
+      let mtfAccrued = null
       if (mtfBase > 0 && trade.mtf_interest_rate && trade.entry_date) {
         const soldM = exs.reduce((s,e) => {
           const d = Math.max(1, Math.floor((new Date(e.date) - new Date(trade.entry_date)) / 86400000))
@@ -211,53 +204,77 @@ export default function AllTradesPage() {
         }, 0)
         const remD = Math.max(1, Math.floor((new Date() - new Date(trade.entry_date)) / 86400000))
         const remM = curr > 0 ? mtfBase * (curr/orig) * trade.mtf_interest_rate * remD / 36500 : 0
-        mtfAccrued = (soldM + remM).toFixed(2)
+        mtfAccrued = soldM + remM
       }
-      const unrNum = unrealised !== '' ? Number(unrealised) : 0
-      const relNum = Number(realised) || 0
-      const returnPct = investment > 0 ? (((unrNum + relNum) * 100) / investment).toFixed(2) : ''
+      const returnPct = investment > 0 ? ((unrealised || 0) + realised) * 100 / investment : null
       // Weighted average holding duration
-      let avgHoldDays = ''
+      let avgHoldDays = null
       if (trade.entry_date && orig > 0) {
         const entryMs = new Date(trade.entry_date).getTime()
-        let weightedSum = 0
-        let totalQtyAccounted = 0
+        let weightedSum = 0, totalQtyAccounted = 0
         exs.forEach(e => {
-          const days = Math.max(0, Math.floor((new Date(e.date).getTime() - entryMs) / 86400000))
-          weightedSum += Number(e.quantity) * days
+          weightedSum += Number(e.quantity) * Math.max(0, Math.floor((new Date(e.date).getTime() - entryMs) / 86400000))
           totalQtyAccounted += Number(e.quantity)
         })
         if (curr > 0) {
-          const daysToday = Math.max(0, Math.floor((new Date().getTime() - entryMs) / 86400000))
-          weightedSum += curr * daysToday
+          weightedSum += curr * Math.max(0, Math.floor((Date.now() - entryMs) / 86400000))
           totalQtyAccounted += curr
         }
-        avgHoldDays = totalQtyAccounted > 0 ? Math.round(weightedSum / totalQtyAccounted) : ''
+        avgHoldDays = totalQtyAccounted > 0 ? Math.round(weightedSum / totalQtyAccounted) : null
       }
       // R-Multiple — uses stored stop_loss; falls back to 3.5% below entry
       const sl = Number(trade.stop_loss) || 0
       const slPrice = sl > 0 ? sl : (entry * (1 - 0.035))
-      const avgExitForR = exitPrice !== '' ? Number(exitPrice) : (lp || 0)
+      const avgExitForR = exitPrice !== null ? exitPrice : (lp || 0)
       const rMultiple = entry > 0 && slPrice > 0 && avgExitForR > 0 && (entry - slPrice) > 0
-        ? ((avgExitForR - entry) / (entry - slPrice)).toFixed(2)
-        : ''
-      const inIN = (n, decimals=0) => n === '' || n === null || n === undefined ? '' : `"${Number(n).toLocaleString('en-IN', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}"`
-      const entryFmt = inIN(entry, 2)
-      const exitFmt = exitPrice !== '' ? inIN(exitPrice, 2) : ''
-      const qtyFmt = inIN(orig, 0)
-      const currFmt = inIN(curr, 0)
-      const invFmt = investment ? inIN(Math.round(investment), 0) : ''
-      const actInvFmt = actualInv ? inIN(Math.round(actualInv), 0) : ''
-      const mtfFmt = mtfAccrued !== '' ? inIN(Math.round(Number(mtfAccrued)), 0) : ''
-      const unrealFmt = unrealised !== '' ? inIN(Math.round(Number(unrealised)), 0) : ''
-      const realFmt = inIN(Math.round(Number(realised)), 0)
-      const slFmt = inIN(slPrice, 2)
-      const mfeRFmt = inIN(trade.mfe_r, 2)
-      const maeRFmt = inIN(trade.mae_r, 2)
-      return [trade.ticker, trade.direction, trade.account||'', trade.entry_date, entryFmt, exitFmt, qtyFmt, currFmt, invFmt, actInvFmt, trade.mtf_interest_rate||'', mtfFmt, unrealFmt, realFmt, returnPct, trade.status, avgHoldDays, slFmt, rMultiple, mfeRFmt, maeRFmt]
+        ? (avgExitForR - entry) / (entry - slPrice) : null
+      return [trade.ticker, trade.direction, acctLabel({ trade, isSub, subName }), trade.entry_date ? String(trade.entry_date).slice(0,10) : '',
+        entry, exitPrice, orig, curr, investment || null, actualInv || null, numOrNull(trade.mtf_interest_rate), mtfAccrued,
+        unrealised, realised, returnPct, trade.status, avgHoldDays, slPrice, rMultiple, numOrNull(trade.mfe_r), numOrNull(trade.mae_r)]
+    }
+
+    const mod = await import('exceljs')
+    const ExcelJS = mod.default || mod
+    const wb = new ExcelJS.Workbook()
+    const FMT = { 'Entry Price':'#,##0.00', 'Exit Price':'#,##0.00', 'Qty':'#,##0', 'Curr Qty':'#,##0', 'Investment':'#,##0', 'Actual Inv':'#,##0',
+      'MTF Accrued':'#,##0', 'Unrealised P&L':'#,##0;[Red]-#,##0', 'Realised P&L':'#,##0;[Red]-#,##0', 'Return%':'0.00;[Red]-0.00',
+      'SL Price':'#,##0.00', 'R-Multiple':'0.00;[Red]-0.00', 'MFE (R)':'0.00', 'MAE (R)':'0.00' }
+    const addSheet = (name, rows) => {
+      const ws = wb.addWorksheet(name, { views:[{ state:'frozen', ySplit:1 }] })
+      ws.columns = headers.map(h => ({ header:h, key:h, width: h === 'Account' ? 26 : Math.max(10, h.length + 2), style: FMT[h] ? { numFmt: FMT[h] } : {} }))
+      ws.getRow(1).font = { bold:true }
+      rows.forEach(r => ws.addRow(r))
+      // Totals row for the money columns
+      const total = headers.map(h => ['Investment','Actual Inv','MTF Accrued','Unrealised P&L','Realised P&L'].includes(h)
+        ? rows.reduce((s,r) => s + (Number(r[headers.indexOf(h)]) || 0), 0) : null)
+      total[0] = 'TOTAL'
+      const tr = ws.addRow(total)
+      tr.font = { bold:true }
+      ws.autoFilter = { from:{ row:1, column:1 }, to:{ row:1, column:headers.length } }
+    }
+    addSheet('All Trades', list.map(toRow))
+
+    // One sheet per account (Excel sheet names: max 31 chars, no : \ / ? * [ ], unique)
+    const byAcct = {}
+    list.forEach(r => { const k = acctLabel(r) || 'NO ACCOUNT'; (byAcct[k] = byAcct[k] || []).push(r) })
+    const used = new Set(['all trades'])
+    Object.keys(byAcct).sort().forEach(label => {
+      let base = label.replace(/[:\\/?*\[\]]/g, '-').trim().slice(0, 31) || 'Sheet'
+      let name = base, n = 2
+      while (used.has(name.toLowerCase())) { const suf = ` (${n++})`; name = base.slice(0, 31 - suf.length) + suf }
+      used.add(name.toLowerCase())
+      addSheet(name, byAcct[label].map(toRow))
     })
-    const csv = [headers, ...rows].map(r => r.join(',')).join('\n')
-    triggerCSVDownload(csv, 'all-trades.csv')
+
+    const buf = await wb.xlsx.writeBuffer()
+    const blob = new Blob([buf], { type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+    const url = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    const tag = tickerStatusFilter === 'ALL' ? 'all' : tickerStatusFilter.toLowerCase()
+    link.href = url
+    link.download = `all-trades-${tag}-${new Date().toISOString().slice(0,10)}.xlsx`
+    document.body.appendChild(link); link.click(); document.body.removeChild(link)
+    window.URL.revokeObjectURL(url)
   }
   const signOut = async () => { await supabase.auth.signOut(); window.location.href = '/' }
 
@@ -331,27 +348,6 @@ export default function AllTradesPage() {
 
   const pnlColor = n => n >= 0 ? 'var(--bull)' : 'var(--bear)'
   const pnlSign  = n => n >= 0 ? '+' : '−'
-
-  // ── Detailed table columns ──
-  const detailedColumns = useMemo(() => [
-    { key:'account', label:'Account', getValue: r => r.isSub ? `${r.subName} / ${r.trade.account||''}` : (r.trade.account||''), filterable:true, sortable:true },
-    { key:'ticker',  label:'Ticker',  getValue: r => r.trade.ticker, filterable:true, sortable:true },
-    { key:'direction', label:'Dir',   getValue: r => r.trade.direction, filterable:true, sortable:true },
-    { key:'entry_date', label:'Entry Date', getValue: r => r.trade.entry_date, sortable:true },
-    { key:'entry_price', label:'Entry Rs.', getSortValue: r => Number(r.trade.entry_price), sortable:true },
-    { key:'exit_price',  label:'Exit Rs.',  getSortValue: r => Number(r.trade.exit_price)||0, sortable:true },
-    { key:'qty',     label:'Qty',    getSortValue: r => Number(r.trade.quantity), sortable:true },
-    { key:'mtf_int', label:'MTF Int',getSortValue: r => { const rc = calcRow(r.trade, r.execMap); return rc.mtfInt||0 }, sortable:true },
-    { key:'unrealised', label:'Unreal. P&L', getSortValue: r => { const rc = calcRow(r.trade, r.execMap); return rc.unrealisedPnL??-Infinity }, sortable:true },
-    { key:'realised',   label:'Real. P&L',   getSortValue: r => { const rc = calcRow(r.trade, r.execMap); return rc.realisedPnL??0 }, sortable:true },
-    { key:'mfe_r', label:'MFE (R)', getSortValue: r => r.trade.mfe_r != null ? Number(r.trade.mfe_r) : -Infinity, sortable:true },
-    { key:'mae_r', label:'MAE (R)', getSortValue: r => r.trade.mae_r != null ? Number(r.trade.mae_r) : -Infinity, sortable:true },
-  ], [calcRow])  // eslint-disable-line
-
-  const tf = useTableFilter(allRows, detailedColumns, {
-    hasStatusFilter: true,
-    statusField: r => r.trade.status,
-  })
 
   // ── Ticker summary groups ──
   const tickerGroupMap = {}
@@ -496,12 +492,19 @@ export default function AllTradesPage() {
                   <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'14px', color:'var(--text)' }}>Ticker Summary</div>
                   <div style={{ fontSize:'11px', color:'var(--muted)', fontFamily:'DM Mono, monospace', marginTop:'2px' }}>Click any row to see account-wise breakdown</div>
                 </div>
+                <div style={{ display:'flex', gap:'6px', alignItems:'center' }}>
+                <button onClick={downloadExcel} title="Excel file: All Trades sheet + one sheet per account (follows the Open/Closed filter and search)"
+                  style={{ padding:'6px 12px', background:'var(--surface)', border:'1px solid var(--border)', color:'var(--text)', borderRadius:'6px', cursor:'pointer', fontSize:'11px', fontFamily:'DM Mono, monospace', fontWeight:600 }}>⬇ Download Excel</button>
+                <input type="file" id="csv-import-input" accept=".csv" style={{ display:'none' }} onChange={handleImportFile} />
+                <button onClick={() => document.getElementById('csv-import-input').click()}
+                  style={{ padding:'6px 12px', background:'var(--surface)', border:'1px solid var(--border)', color:'var(--muted)', borderRadius:'6px', cursor:'pointer', fontSize:'11px', fontFamily:'DM Mono, monospace' }}>⬆ Import CSV</button>
                 <div style={{ display:'flex', gap:'4px', background:'var(--bg)', borderRadius:'8px', padding:'3px', border:'1px solid var(--border)' }}>
                   {['ALL', 'OPEN', 'CLOSED'].map(status => (
                     <button key={status} onClick={() => setTickerStatusFilter(status)} style={{ padding:'5px 14px', border:'none', borderRadius:'6px', fontSize:'11px', fontWeight:600, cursor:'pointer', fontFamily:'DM Mono, monospace', transition:'all 0.15s', background: tickerStatusFilter === status ? 'var(--accent)' : 'transparent', color: tickerStatusFilter === status ? '#fff' : 'var(--muted)' }}>
                       {status === 'ALL' ? 'All' : status === 'OPEN' ? 'Open' : 'Closed'}
                     </button>
                   ))}
+                </div>
                 </div>
               </div>
               <div style={{ marginBottom:'12px' }}>
@@ -613,176 +616,6 @@ export default function AllTradesPage() {
               </table>
             </div>
 
-            {/* ── All Trades — Detailed View ── */}
-            <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'12px' }}>
-              <div>
-                <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'14px', color:'var(--text)' }}>All Trades — Detailed View</div>
-                <div style={{ fontSize:'11px', color:'var(--muted)', fontFamily:'DM Mono, monospace', marginTop:'2px' }}>
-                  {tf.filteredData.filter(r => !tradesSearchQuery || r.trade.ticker.toLowerCase().includes(tradesSearchQuery.toLowerCase())).length} trades &nbsp;
-                  <span style={{ fontSize:'10px', background:'rgba(245,158,11,0.1)', color:'var(--gold)', padding:'2px 8px', borderRadius:'4px' }}>
-                    ■ gold = subscriber account
-                  </span>
-                </div>
-              </div>
-              <div style={{ display:'flex', gap:'6px', alignItems:'center', flexWrap:'wrap' }}>
-                <input
-                  type="text"
-                  placeholder="Search ticker..."
-                  value={tradesSearchQuery}
-                  onChange={e => setTradesSearchQuery(e.target.value)}
-                  style={{ padding:'5px 12px', background:'var(--bg)', border:'1px solid var(--border)', borderRadius:'4px', color:'var(--text)', fontSize:'12px', fontFamily:'DM Mono, monospace', outline:'none', width:'180px' }}
-                />
-                <button onClick={downloadCSV} style={{ padding:'5px 12px', background:'var(--surface)', border:'1px solid var(--border)', color:'var(--muted)', borderRadius:'4px', cursor:'pointer', fontSize:'10px', fontFamily:'DM Mono, monospace' }}>⬇ CSV</button>
-                <input type="file" id="csv-import-input" accept=".csv" style={{ display:'none' }} onChange={handleImportFile} />
-                <button onClick={() => document.getElementById('csv-import-input').click()} style={{ padding:'5px 12px', background:'var(--surface)', border:'1px solid var(--border)', color:'var(--muted)', borderRadius:'4px', cursor:'pointer', fontSize:'10px', fontFamily:'DM Mono, monospace' }}>⬆ Import CSV</button>
-                <div className="status-filter-bar" style={{ marginBottom:0 }}>
-                  {['ALL','OPEN','CLOSED'].map(f => (
-                    <button key={f} className={`status-btn ${tf.statusFilter===f?'active':''}`}
-                      onClick={() => tf.setStatusFilter(f)}>
-                      {f==='ALL'?'All':f} ({f==='ALL'?allRows.length:allRows.filter(r=>r.trade.status===f).length})
-                    </button>
-                  ))}
-                </div>
-                {tf.activeFilterCount > 0 && (
-                  <button className="clear-all-btn" onClick={tf.clearAllFilters}>✕ Clear filters</button>
-                )}
-              </div>
-            </div>
-
-            {/* Active filter pills */}
-            {tf.activeFilterCount > 0 && (
-              <div className="active-filters-bar" style={{ marginBottom:'10px' }}>
-                <span className="filter-label">Active:</span>
-                {Object.entries(tf.columnFilters).map(([colKey, hidden]) => {
-                  if (!hidden || hidden.size === 0) return null
-                  const col = detailedColumns.find(c => c.key === colKey)
-                  return (
-                    <span key={colKey} className="filter-pill">
-                      {col?.label}: {hidden.size} hidden
-                      <span className="remove-filter" onClick={() => tf.clearColumnFilter(colKey)}>×</span>
-                    </span>
-                  )
-                })}
-              </div>
-            )}
-
-            {/* ── Trade table — responsive, no horizontal scroll ── */}
-            <div style={{ border:'1px solid var(--border)', borderRadius:'8px', overflow:'hidden' }}>
-              <table className="data-table">
-                <colgroup>
-                  <col style={{ width:'11%' }} />
-                  <col style={{ width:'10%' }} />
-                  <col style={{ width:'8%' }} />
-                  <col style={{ width:'7%' }} />
-                  <col style={{ width:'8%' }} />
-                  <col style={{ width:'7%' }} />
-                  <col style={{ width:'6%' }} />
-                  <col style={{ width:'6%' }} />
-                  <col style={{ width:'11%' }} />
-                  <col style={{ width:'11%' }} />
-                  <col style={{ width:'7%' }} />
-                  <col style={{ width:'8%' }} />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th style={{ position:'relative' }}>
-                      <div className="col-header">
-                        <span style={{ cursor:'pointer' }} onClick={() => tf.handleSort('account')}>Account<span className={`sort-arrow ${tf.sortConfig?.key==='account'?'active':''}`}>{tf.sortConfig?.key==='account'?(tf.sortConfig.direction==='asc'?'↑':'↓'):'↕'}</span></span>
-                        <span className={`filter-icon ${tf.columnFilters['account']?.size>0?'has-filter':''}`} onClick={e => tf.openFilter(e,'account')}>▼</span>
-                      </div>
-                      {tf.openFilterKey==='account' && <FilterDropdown position={tf.filterDropPos} uniqueValues={tf.getUniqueValues('account')} hiddenValues={tf.columnFilters['account']||new Set()} onToggle={v=>tf.toggleFilterValue('account',v)} onSelectAll={()=>tf.selectAllFilter('account')} onDeselectAll={()=>tf.deselectAllFilter('account',tf.getUniqueValues('account'))} onClose={()=>tf.setOpenFilterKey(null)} />}
-                    </th>
-                    <th style={{ position:'relative' }}>
-                      <div className="col-header">
-                        <span style={{ cursor:'pointer' }} onClick={() => tf.handleSort('ticker')}>Ticker/Dir<span className={`sort-arrow ${tf.sortConfig?.key==='ticker'?'active':''}`}>{tf.sortConfig?.key==='ticker'?(tf.sortConfig.direction==='asc'?'↑':'↓'):'↕'}</span></span>
-                        <span className={`filter-icon ${tf.columnFilters['ticker']?.size>0?'has-filter':''}`} onClick={e => tf.openFilter(e,'ticker')} title="Filter Ticker">▼</span>
-                        <span className={`filter-icon ${tf.columnFilters['direction']?.size>0?'has-filter':''}`} onClick={e => tf.openFilter(e,'direction')} title="Filter Dir" style={{ fontSize:'8px' }}>⇅</span>
-                      </div>
-                      {tf.openFilterKey==='ticker' && <FilterDropdown position={tf.filterDropPos} uniqueValues={tf.getUniqueValues('ticker')} hiddenValues={tf.columnFilters['ticker']||new Set()} onToggle={v=>tf.toggleFilterValue('ticker',v)} onSelectAll={()=>tf.selectAllFilter('ticker')} onDeselectAll={()=>tf.deselectAllFilter('ticker',tf.getUniqueValues('ticker'))} onClose={()=>tf.setOpenFilterKey(null)} />}
-                      {tf.openFilterKey==='direction' && <FilterDropdown position={tf.filterDropPos} uniqueValues={tf.getUniqueValues('direction')} hiddenValues={tf.columnFilters['direction']||new Set()} onToggle={v=>tf.toggleFilterValue('direction',v)} onSelectAll={()=>tf.selectAllFilter('direction')} onDeselectAll={()=>tf.deselectAllFilter('direction',tf.getUniqueValues('direction'))} onClose={()=>tf.setOpenFilterKey(null)} />}
-                    </th>
-                    <th style={{ cursor:'pointer' }} onClick={() => tf.handleSort('entry_date')}><div className="col-header">Entry Date<span className={`sort-arrow ${tf.sortConfig?.key==='entry_date'?'active':''}`}>{tf.sortConfig?.key==='entry_date'?(tf.sortConfig.direction==='asc'?'↑':'↓'):'↕'}</span></div></th>
-                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tf.handleSort('entry_price')}><div className="col-header" style={{ justifyContent:'flex-end' }}>Entry Rs.<span className={`sort-arrow ${tf.sortConfig?.key==='entry_price'?'active':''}`}>{tf.sortConfig?.key==='entry_price'?(tf.sortConfig.direction==='asc'?'↑':'↓'):'↕'}</span></div></th>
-                    <th className="r">CMP</th>
-                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tf.handleSort('exit_price')}><div className="col-header" style={{ justifyContent:'flex-end' }}>Exit Rs.<span className={`sort-arrow ${tf.sortConfig?.key==='exit_price'?'active':''}`}>{tf.sortConfig?.key==='exit_price'?(tf.sortConfig.direction==='asc'?'↑':'↓'):'↕'}</span></div></th>
-                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tf.handleSort('qty')}><div className="col-header" style={{ justifyContent:'flex-end' }}>Qty / Curr<span className={`sort-arrow ${tf.sortConfig?.key==='qty'?'active':''}`}>{tf.sortConfig?.key==='qty'?(tf.sortConfig.direction==='asc'?'↑':'↓'):'↕'}</span></div></th>
-                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tf.handleSort('mtf_int')}><div className="col-header" style={{ justifyContent:'flex-end' }}>MTF Int<span className={`sort-arrow ${tf.sortConfig?.key==='mtf_int'?'active':''}`}>{tf.sortConfig?.key==='mtf_int'?(tf.sortConfig.direction==='asc'?'↑':'↓'):'↕'}</span></div></th>
-                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tf.handleSort('unrealised')}><div className="col-header" style={{ justifyContent:'flex-end' }}>Unreal. P&L<span className={`sort-arrow ${tf.sortConfig?.key==='unrealised'?'active':''}`}>{tf.sortConfig?.key==='unrealised'?(tf.sortConfig.direction==='asc'?'↑':'↓'):'↕'}</span></div></th>
-                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tf.handleSort('realised')}><div className="col-header" style={{ justifyContent:'flex-end' }}>Real. P&L<span className={`sort-arrow ${tf.sortConfig?.key==='realised'?'active':''}`}>{tf.sortConfig?.key==='realised'?(tf.sortConfig.direction==='asc'?'↑':'↓'):'↕'}</span></div></th>
-                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tf.handleSort('mfe_r')}><div className="col-header" style={{ justifyContent:'flex-end' }}>MFE (R)<span className={`sort-arrow ${tf.sortConfig?.key==='mfe_r'?'active':''}`}>{tf.sortConfig?.key==='mfe_r'?(tf.sortConfig.direction==='asc'?'↑':'↓'):'↕'}</span></div></th>
-                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tf.handleSort('mae_r')}><div className="col-header" style={{ justifyContent:'flex-end' }}>MAE (R)<span className={`sort-arrow ${tf.sortConfig?.key==='mae_r'?'active':''}`}>{tf.sortConfig?.key==='mae_r'?(tf.sortConfig.direction==='asc'?'↑':'↓'):'↕'}</span></div></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tf.filteredData.filter(r => !tradesSearchQuery || r.trade.ticker.toLowerCase().includes(tradesSearchQuery.toLowerCase())).length === 0 ? (
-                    <tr><td colSpan={12} style={{ textAlign:'center', padding:'40px', color:'var(--muted)' }}>No trades found.</td></tr>
-                  ) : tf.filteredData.filter(r => !tradesSearchQuery || r.trade.ticker.toLowerCase().includes(tradesSearchQuery.toLowerCase())).map(({ trade, execMap, isSub, subName }) => {
-                    const r = calcRow(trade, execMap)
-                    const accountLabel = isSub
-                      ? `${subName} / ${trade.account || '—'}`
-                      : (trade.account || '—')
-                    return (
-                      <tr key={`${isSub?'sub':'own'}-${trade.id}`} style={{ borderLeft: isSub ? '3px solid var(--gold)' : '3px solid transparent' }}>
-                        <td>
-                          <div style={{ fontFamily:'DM Mono, monospace', fontWeight:600, fontSize:'11px', color: isSub ? 'var(--gold)' : 'var(--text)', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>
-                            {accountLabel}
-                          </div>
-                        </td>
-                        <td>
-                          <div className="tk-cell">
-                            <span className="tk-name">{trade.ticker}</span>
-                            <div className="tk-badges">
-                              <span className={trade.direction==='LONG'?'dir-long':'dir-short'}>{trade.direction}</span>
-                              <span className={trade.status==='OPEN'?'st-open':'st-closed'}>{trade.status}</span>
-                            </div>
-                          </div>
-                        </td>
-                        <td style={{ fontSize:'11px', color:'var(--muted)', fontFamily:'DM Mono, monospace' }}>{trade.entry_date?.slice(0,10)}</td>
-                        <td className="num">Rs.{toINRd(r.entryPrice)}</td>
-                        <td className="num">
-                          {r.cmp
-                            ? <div className="sc">
-                                <span className="sc1" style={{ fontWeight:600 }}>Rs.{toINRd(r.cmp)}</span>
-                                <span className="sc2" style={{ color: r.lp?.change>=0?'var(--bull)':'var(--bear)' }}>
-                                  {r.lp?.change>=0?'+':''}{r.lp?.changePercent?.toFixed(2)}%
-                                </span>
-                              </div>
-                            : <span className="neutral">—</span>}
-                        </td>
-                        <td className="num">{r.exitPrice ? `Rs.${toINRd(r.exitPrice)}` : <span className="neutral">—</span>}</td>
-                        <td className="num">
-                          <div className="sc">
-                            <span className="sc1">{toINR(r.originalQty)}</span>
-                            <span className="sc2" style={{ color: r.currentQty===0?'var(--bear)':r.currentQty<r.originalQty?'var(--gold)':'var(--muted)' }}>{toINR(r.currentQty)} cur</span>
-                          </div>
-                        </td>
-                        <td className="num">
-                          {r.mtfInt > 0
-                            ? <span className="mtf-val">Rs.{toINRd(r.mtfInt)}</span>
-                            : <span className="neutral">—</span>}
-                        </td>
-                        <td className="num">
-                          {r.unrealisedPnL !== null
-                            ? <span className={r.unrealisedPnL>=0?'pnl-pos':'pnl-neg'}>{pnlSign(r.unrealisedPnL)}Rs.{toINRd(Math.abs(r.unrealisedPnL))}</span>
-                            : <span className="neutral">—</span>}
-                        </td>
-                        <td className="num">
-                          {r.realisedPnL !== 0 || trade.status==='CLOSED'
-                            ? <span className={r.realisedPnL>=0?'pnl-pos':'pnl-neg'}>{pnlSign(r.realisedPnL)}Rs.{toINRd(Math.abs(r.realisedPnL))}</span>
-                            : <span className="neutral">—</span>}
-                        </td>
-                        <td className="num">
-                          {trade.mfe_r != null ? `${toINRd(trade.mfe_r)}R` : <span className="neutral">—</span>}
-                        </td>
-                        <td className="num">
-                          {trade.mae_r != null ? `${toINRd(trade.mae_r)}R` : <span className="neutral">—</span>}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
           </>
         )}
       </main>
