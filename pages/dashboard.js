@@ -300,6 +300,13 @@ export default function Dashboard() {
   const [selectedFY, setSelectedFY] = useState('ALL')
   const [selectedQuarter, setSelectedQuarter] = useState('ALL')
   const [selectedMonth, setSelectedMonth] = useState('ALL')
+  // Monthly P&L table: account groups (saved in this browser) and the group being created/edited
+  const [pnlGroups, setPnlGroups] = useState(() => {
+    if (typeof window === 'undefined') return []
+    try { return JSON.parse(localStorage.getItem('dashboard_pnl_groups') || '[]') } catch { return [] }
+  })
+  const [groupModal, setGroupModal] = useState(null)   // { id?, name, members: [] }
+  const savePnlGroups = list => { setPnlGroups(list); try { localStorage.setItem('dashboard_pnl_groups', JSON.stringify(list)) } catch {} }
   // Monthly P&L table: FY start year (Apr–Mar)
   const [pnlFY, setPnlFY] = useState(() => { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1 })
 
@@ -665,6 +672,12 @@ export default function Dashboard() {
     return { name: g.name, isOwn: g.isOwn, months, total: months.reduce((a,b) => a + b, 0), any: months.some(v => v !== 0) }
   })
   const monthlyTotals = pnlMonths.map((_, i) => monthlyRows.reduce((s, r) => s + r.months[i], 0))
+  // Group rows = sum of their member accounts' rows (members that no longer exist are ignored)
+  const groupRows = pnlGroups.map(g => {
+    const members = monthlyRows.filter(r => g.members.includes(r.name))
+    const months = pnlMonths.map((_, i) => members.reduce((s, r) => s + r.months[i], 0))
+    return { ...g, count: members.length, months, total: months.reduce((a,b) => a + b, 0) }
+  })
 
   // ── PERFORMANCE METRICS ──
   const perfMetrics = useMemo(() => {
@@ -1173,10 +1186,14 @@ export default function Dashboard() {
                       <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'13px', color:'var(--text)' }}>Monthly P&L by Account</div>
                       <div style={{ fontSize:'10px', color:'var(--muted)', fontFamily:'DM Mono, monospace', marginTop:'2px' }}>Realised P&L (Rs.) booked in the month of each sell — same accounts and formula as Account Breakdown</div>
                     </div>
+                    <div style={{ display:'flex', gap:'8px', alignItems:'center' }}>
+                    <button onClick={() => setGroupModal({ name:'', members:[] })}
+                      style={{ padding:'5px 12px', background:'var(--accent)', border:'none', borderRadius:'6px', color:'#fff', fontSize:'11px', fontFamily:'DM Mono, monospace', fontWeight:700, cursor:'pointer' }}>+ Group</button>
                     <select value={pnlFY} onChange={e => setPnlFY(Number(e.target.value))}
                       style={{ background:'var(--bg)', border:'1px solid var(--accent)', borderRadius:'6px', padding:'5px 10px', color:'var(--text)', fontSize:'12px', fontFamily:'DM Mono, monospace', fontWeight:700, cursor:'pointer', outline:'none' }}>
                       {pnlFYs.map(y => <option key={y} value={y}>FY {y}-{String((y + 1) % 100).padStart(2,'0')}</option>)}
                     </select>
+                    </div>
                   </div>
                   <div style={{ overflowX:'auto' }}>
                     <table className="data-table" style={{ minWidth:'900px' }}>
@@ -1188,6 +1205,21 @@ export default function Dashboard() {
                         </tr>
                       </thead>
                       <tbody>
+                        {groupRows.map(g => (
+                          <tr key={g.id} style={{ background:'var(--accent-dim)' }}>
+                            <td style={{ padding:'7px 10px', fontFamily:'DM Mono, monospace', fontWeight:700, fontSize:'11px', whiteSpace:'nowrap', color:'var(--accent)' }}
+                              title={g.members.join(', ')}>
+                              ▣ {g.name} <span style={{ fontSize:'9px', fontWeight:400, color:'var(--muted)' }}>({g.count})</span>
+                              <button title="Edit group" onClick={() => setGroupModal({ id:g.id, name:g.name, members:[...g.members] })}
+                                style={{ marginLeft:'6px', background:'none', border:'none', color:'var(--muted)', cursor:'pointer', fontSize:'11px', padding:0 }}>✎</button>
+                              <button title="Delete group" onClick={() => { if (window.confirm(`Delete group "${g.name}"? Accounts are not affected.`)) savePnlGroups(pnlGroups.filter(x => x.id !== g.id)) }}
+                                style={{ marginLeft:'4px', background:'none', border:'none', color:'var(--bear)', cursor:'pointer', fontSize:'12px', padding:0 }}>×</button>
+                            </td>
+                            {g.months.map((v, i) => <td key={i} style={{ ...td, fontWeight:700 }}>{cell(v)}</td>)}
+                            <td style={{ ...td, fontWeight:700 }}>{cell(g.total)}</td>
+                          </tr>
+                        ))}
+                        {groupRows.length > 0 && <tr><td colSpan={pnlMonths.length + 2} style={{ padding:0, borderBottom:'2px solid var(--accent)' }} /></tr>}
                         {monthlyRows.map(r => (
                           <tr key={r.name} style={{ opacity: r.any ? 1 : 0.55 }}>
                             <td style={{ padding:'7px 10px', fontFamily:'DM Mono, monospace', fontWeight:700, fontSize:'11px', whiteSpace:'nowrap' }}>
@@ -1206,6 +1238,41 @@ export default function Dashboard() {
                       </tbody>
                     </table>
                   </div>
+                  {groupModal && (
+                    <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.45)', zIndex:1000, display:'flex', alignItems:'center', justifyContent:'center', padding:'16px' }}
+                      onClick={e => e.target === e.currentTarget && setGroupModal(null)}>
+                      <div style={{ background:'var(--bg)', border:'1px solid var(--border)', borderRadius:'10px', padding:'22px', width:'100%', maxWidth:'420px', maxHeight:'85vh', overflowY:'auto' }}>
+                        <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'14px', marginBottom:'12px' }}>{groupModal.id ? 'Edit Group' : 'New Group'}</div>
+                        <input autoFocus value={groupModal.name} onChange={e => setGroupModal(m => ({ ...m, name: e.target.value }))} placeholder="Group name (e.g. FAMILY, FRIENDS)"
+                          style={{ width:'100%', boxSizing:'border-box', background:'var(--surface)', border:'1px solid var(--border)', borderRadius:'6px', padding:'8px 10px', color:'var(--text)', fontSize:'12px', fontFamily:'DM Mono, monospace', outline:'none', marginBottom:'12px', textTransform:'uppercase' }} />
+                        <div style={{ fontSize:'10px', color:'var(--muted)', fontFamily:'DM Mono, monospace', marginBottom:'6px' }}>Select accounts ({groupModal.members.length} selected)</div>
+                        <div style={{ display:'flex', flexDirection:'column', gap:'4px', marginBottom:'14px' }}>
+                          {monthlyRows.map(r => {
+                            const on = groupModal.members.includes(r.name)
+                            return (
+                              <label key={r.name} style={{ display:'flex', alignItems:'center', gap:'8px', padding:'6px 8px', borderRadius:'5px', cursor:'pointer', background: on ? 'var(--accent-dim)' : 'transparent', fontFamily:'DM Mono, monospace', fontSize:'12px' }}>
+                                <input type="checkbox" checked={on} style={{ accentColor:'var(--accent)' }}
+                                  onChange={() => setGroupModal(m => ({ ...m, members: on ? m.members.filter(x => x !== r.name) : [...m.members, r.name] }))} />
+                                {r.name}{r.isOwn && <span style={{ fontSize:'8px', color:'var(--accent)' }}>MINE</span>}
+                              </label>
+                            )
+                          })}
+                        </div>
+                        <div style={{ display:'flex', justifyContent:'flex-end', gap:'8px' }}>
+                          <button onClick={() => setGroupModal(null)} style={{ padding:'7px 14px', background:'none', border:'1px solid var(--border)', borderRadius:'6px', color:'var(--muted)', cursor:'pointer', fontSize:'12px' }}>Cancel</button>
+                          <button onClick={() => {
+                            const name = groupModal.name.trim().toUpperCase()
+                            if (!name) { alert('Enter a group name'); return }
+                            if (groupModal.members.length < 1) { alert('Select at least one account'); return }
+                            if (pnlGroups.some(g => g.name === name && g.id !== groupModal.id)) { alert('A group with this name already exists'); return }
+                            const entry = { id: groupModal.id || `g${Date.now()}`, name, members: groupModal.members }
+                            savePnlGroups(groupModal.id ? pnlGroups.map(g => g.id === entry.id ? entry : g) : [...pnlGroups, entry])
+                            setGroupModal(null)
+                          }} style={{ padding:'7px 16px', background:'var(--accent)', border:'none', borderRadius:'6px', color:'#fff', cursor:'pointer', fontSize:'12px', fontWeight:700 }}>Save Group</button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )
             })()}
