@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js'
 import { setCors } from '../../../lib/cors'
 import { updateMfeMaeForTrade } from '../../../lib/updateTradeMfeMae'
+import { autoCloseIfFullySold } from '../../../lib/autoCloseTrade'
 
 const adminSupabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
@@ -56,6 +57,7 @@ export default async function handler(req, res) {
         .insert([{ trade_id, type, quantity, price, date, actual_investment: actual_investment || null, user_id: subscriberId }])
         .select().single()
       if (e) return res.status(500).json({ error: e.message })
+      await autoCloseIfFullySold(adminSupabase, trade_id, subscriberId)
       return res.status(200).json(data)
     }
     if (req.method === 'DELETE') {

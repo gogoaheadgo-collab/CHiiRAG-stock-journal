@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { setCors } from '../../lib/cors'
+import { autoCloseIfFullySold } from '../../lib/autoCloseTrade'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL,
@@ -39,6 +40,7 @@ export default async function handler(req, res) {
       .select()
       .single()
     if (error) return res.status(500).json({ error: error.message })
+    await autoCloseIfFullySold(supabase, trade_id, user.id)
     return res.status(200).json(data)
   }
 
