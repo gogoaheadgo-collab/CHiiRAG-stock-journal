@@ -300,6 +300,8 @@ export default function Dashboard() {
   const [selectedFY, setSelectedFY] = useState('ALL')
   const [selectedQuarter, setSelectedQuarter] = useState('ALL')
   const [selectedMonth, setSelectedMonth] = useState('ALL')
+  // Monthly P&L table: FY start year (Apr–Mar)
+  const [pnlFY, setPnlFY] = useState(() => { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1 })
 
   const isAdmin = session?.user?.email === ADMIN
   const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token
@@ -637,6 +639,32 @@ export default function Dashboard() {
   ], [])
 
   const bd = useTableFilter(breakdownRows, bdColumns)
+
+  // ── Monthly realised P&L per account — same account grouping and formula as Account Breakdown:
+  //    Σ (sell price − entry price) × sell qty, booked in the month of the sell date ──
+  const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+  const fyOf = d => { const y = Number(d.slice(0,4)), m = Number(d.slice(5,7)); return m >= 4 ? y : y - 1 }
+  const pnlFYs = [...new Set(subscriberBreakdown.flatMap(g => g.execs.map(e => String(e.date || '')).filter(d => /^\d{4}-\d{2}/.test(d)).map(fyOf)))]
+  const curYM = new Date().toISOString().slice(0,7)
+  if (!pnlFYs.includes(pnlFY)) pnlFYs.push(pnlFY)
+  pnlFYs.sort((a,b) => b - a)
+  // Months of the chosen FY (Apr → Mar), future months dropped, newest first
+  const pnlMonths = Array.from({ length: 12 }, (_, i) => {
+    const mi = (3 + i) % 12, y = i < 9 ? pnlFY : pnlFY + 1
+    return { key: `${y}-${String(mi + 1).padStart(2,'0')}`, label: `${MONTHS[mi]} ${String(y).slice(2)}` }
+  }).filter(m => m.key <= curYM).reverse()
+  const monthlyRows = subscriberBreakdown.map(g => {
+    const entryById = Object.fromEntries(g.trades.map(t => [t.id, Number(t.entry_price) || 0]))
+    const byMonth = {}
+    g.execs.forEach(e => {
+      const ym = String(e.date || '').slice(0,7)
+      if (entryById[e.trade_id] === undefined) return
+      byMonth[ym] = (byMonth[ym] || 0) + (Number(e.price) - entryById[e.trade_id]) * Number(e.quantity)
+    })
+    const months = pnlMonths.map(m => byMonth[m.key] || 0)
+    return { name: g.name, isOwn: g.isOwn, months, total: months.reduce((a,b) => a + b, 0), any: months.some(v => v !== 0) }
+  })
+  const monthlyTotals = pnlMonths.map((_, i) => monthlyRows.reduce((s, r) => s + r.months[i], 0))
 
   // ── PERFORMANCE METRICS ──
   const perfMetrics = useMemo(() => {
@@ -1132,6 +1160,55 @@ export default function Dashboard() {
                 )}
               </div>
             </div>
+
+            {/* ADMIN: monthly realised P&L per account */}
+            {isAdmin && subscriberBreakdown.length > 0 && (() => {
+              const cell = v => v === 0 ? <span style={{ color:'var(--muted)' }}>—</span>
+                : <span style={{ color: v > 0 ? 'var(--bull)' : 'var(--bear)', fontWeight:600 }}>{v > 0 ? '+' : '−'}{toINR(Math.abs(v))}</span>
+              const td = { padding:'7px 8px', textAlign:'right', fontFamily:'DM Mono, monospace', fontSize:'11px', whiteSpace:'nowrap' }
+              return (
+                <div style={{ background:'var(--surface)', border:'1px solid var(--border)', borderRadius:'8px', padding:'20px', marginBottom:'20px' }}>
+                  <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'12px', flexWrap:'wrap', gap:'8px' }}>
+                    <div>
+                      <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'13px', color:'var(--text)' }}>Monthly P&L by Account</div>
+                      <div style={{ fontSize:'10px', color:'var(--muted)', fontFamily:'DM Mono, monospace', marginTop:'2px' }}>Realised P&L (Rs.) booked in the month of each sell — same accounts and formula as Account Breakdown</div>
+                    </div>
+                    <select value={pnlFY} onChange={e => setPnlFY(Number(e.target.value))}
+                      style={{ background:'var(--bg)', border:'1px solid var(--accent)', borderRadius:'6px', padding:'5px 10px', color:'var(--text)', fontSize:'12px', fontFamily:'DM Mono, monospace', fontWeight:700, cursor:'pointer', outline:'none' }}>
+                      {pnlFYs.map(y => <option key={y} value={y}>FY {y}-{String((y + 1) % 100).padStart(2,'0')}</option>)}
+                    </select>
+                  </div>
+                  <div style={{ overflowX:'auto' }}>
+                    <table className="data-table" style={{ minWidth:'900px' }}>
+                      <thead>
+                        <tr>
+                          <th style={{ textAlign:'left' }}>Account</th>
+                          {pnlMonths.map(m => <th key={m.key} className="r">{m.label}</th>)}
+                          <th className="r">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {monthlyRows.map(r => (
+                          <tr key={r.name} style={{ opacity: r.any ? 1 : 0.55 }}>
+                            <td style={{ padding:'7px 10px', fontFamily:'DM Mono, monospace', fontWeight:700, fontSize:'11px', whiteSpace:'nowrap' }}>
+                              {r.name}
+                              {r.isOwn && <span style={{ marginLeft:'6px', fontSize:'8px', background:'var(--accent-dim)', color:'var(--accent)', padding:'1px 5px', borderRadius:'3px', fontWeight:600 }}>MINE</span>}
+                            </td>
+                            {r.months.map((v, i) => <td key={i} style={td}>{cell(v)}</td>)}
+                            <td style={{ ...td, fontWeight:700 }}>{cell(r.total)}</td>
+                          </tr>
+                        ))}
+                        <tr style={{ borderTop:'2px solid var(--border)', background:'var(--bg)' }}>
+                          <td style={{ padding:'7px 10px', fontFamily:'DM Mono, monospace', fontWeight:700, fontSize:'11px' }}>TOTAL</td>
+                          {monthlyTotals.map((v, i) => <td key={i} style={{ ...td, fontWeight:700 }}>{cell(v)}</td>)}
+                          <td style={{ ...td, fontWeight:700 }}>{cell(monthlyTotals.reduce((a,b) => a + b, 0))}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )
+            })()}
 
             {/* OPEN POSITIONS TABLE */}
             {openTrades.length > 0 && (
