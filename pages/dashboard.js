@@ -590,18 +590,14 @@ export default function Dashboard() {
       trades: trades.filter(t => t.account === accName),
       execs: allOwnExecs.filter(e => trades.filter(t=>t.account===accName).some(t=>t.id===e.trade_id)),
       isOwn: true,
-      available_fund: Number(ownAccounts.find(a => a.name === accName)?.available_fund) || 0,
     })),
     ...mirroredAccounts.map(m=>{
       const subTrades = allMirroredTrades.filter(t => (mirroredTrades[m.subscriber_id]||[]).some(mt=>mt.id===t.id))
-      const subAccounts = mirroredSubAccounts[m.subscriber_id] || []
-      const subTotalFund = subAccounts.reduce((s,a)=>s+(Number(a.available_fund)||0),0)
       return {
         name:(m.subscriber_name||m.subscriber_email||'').split(' ')[0]+"'s",
         trades: subTrades,
         execs: allMirroredExecs.filter(e => (mirroredTrades[m.subscriber_id]||[]).some(mt=>mt.id===e.trade_id)),
         isOwn: false,
-        available_fund: subTotalFund,
       }
     }),
     ...allSubscribers
@@ -609,22 +605,18 @@ export default function Dashboard() {
       .map(s => {
         const subTrades = mirroredTrades[s.id] || []
         const subExecs = mirroredExecs[s.id] || []
-        const subAccounts = mirroredSubAccounts[s.id] || []
-        const subTotalFund = subAccounts.reduce((acc,a)=>acc+(Number(a.available_fund)||0),0)
         return {
           name: s.name + "'s",
           trades: subTrades,
           execs: subExecs,
           isOwn: false,
           isFetched: false,
-          available_fund: subTotalFund,
         }
       })
   ] : []
 
   const breakdownRows = useMemo(() =>
-    subscriberBreakdown.map(({ name, trades: t, execs: e, isOwn, isFetched = true, available_fund }) => {
-      const deployed = t.filter(x => x.status === 'OPEN').reduce((s, x) => s + (Number(x.actual_investment) || Number(x.invested_capital) || 0), 0)
+    subscriberBreakdown.map(({ name, trades: t, execs: e, isOwn, isFetched = true }) => {
       return {
         name, isOwn, isFetched,
         _open: t.filter(x => x.status === 'OPEN').length,
@@ -632,7 +624,6 @@ export default function Dashboard() {
         _unr: calcUnrealised(t, e),
         _rel: calcRealised(t, e),
         _mtf: calcMTF(t),
-        _avail: available_fund - deployed,
       }
     }), [subscriberBreakdown]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -643,7 +634,6 @@ export default function Dashboard() {
     { key: '_unr', label: 'Unreal. P&L', sortable: true },
     { key: '_rel', label: 'Real. P&L', sortable: true },
     { key: '_mtf', label: 'MTF Int', sortable: true },
-    { key: '_avail', label: 'Avail. Fund', sortable: true },
   ], [])
 
   const bd = useTableFilter(breakdownRows, bdColumns)
@@ -1005,7 +995,7 @@ export default function Dashboard() {
                         const selected = bd.filteredData.filter(r => selectedAccounts.has(r.name))
                         const unselected = bd.filteredData.filter(r => !selectedAccounts.has(r.name))
                         const renderRow = (row) => {
-                          const { name, isOwn, isFetched = true, _open, _closed, _unr, _rel, _mtf, _avail } = row
+                          const { name, isOwn, isFetched = true, _open, _closed, _unr, _rel, _mtf } = row
                           const isSel = selectedAccounts.has(name)
                           return (
                             <tr key={name} style={{ borderBottom:'1px solid var(--border)', background: isSel ? 'var(--accent-dim)' : 'transparent' }}>
@@ -1023,9 +1013,6 @@ export default function Dashboard() {
                               <td style={{ padding:'8px 12px', textAlign:'right', fontWeight:700, fontFamily:'DM Mono, monospace', color:_unr>=0?'var(--bull)':'var(--bear)' }}>{_unr>=0?'+':'−'}Rs.{toINR(Math.abs(_unr))}</td>
                               <td style={{ padding:'8px 12px', textAlign:'right', fontWeight:700, fontFamily:'DM Mono, monospace', color:_rel>=0?'var(--bull)':'var(--bear)' }}>{_rel>=0?'+':'−'}Rs.{toINR(Math.abs(_rel))}</td>
                               <td style={{ padding:'8px 12px', textAlign:'right', color:'var(--gold)', fontFamily:'DM Mono, monospace' }}>Rs.{toINRd(_mtf)}</td>
-                              <td style={{ padding:'8px 12px', textAlign:'right', fontFamily:'DM Mono, monospace', fontWeight:600, color: _avail >= 0 ? 'var(--bull)' : 'var(--bear)' }}>
-                                Rs.{toINR(Math.abs(_avail))}
-                              </td>
                             </tr>
                           )
                         }
@@ -1038,7 +1025,7 @@ export default function Dashboard() {
                               {adminRows.length > 0 && (
                                 <>
                                   <tr>
-                                    <td colSpan={8} style={{ padding:'6px 12px', background:'rgba(14,165,233,0.06)', borderTop:'2px solid var(--accent)', borderBottom:'1px solid var(--accent)' }}>
+                                    <td colSpan={7} style={{ padding:'6px 12px', background:'rgba(14,165,233,0.06)', borderTop:'2px solid var(--accent)', borderBottom:'1px solid var(--accent)' }}>
                                       <span style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'11px', color:'var(--accent)', letterSpacing:'0.08em' }}>ADMIN'S ACCOUNTS</span>
                                     </td>
                                   </tr>
@@ -1048,7 +1035,7 @@ export default function Dashboard() {
                               {unfetchedRows.length > 0 && (
                                 <>
                                   <tr>
-                                    <td colSpan={8} style={{ padding:'6px 12px', background:'rgba(245,158,11,0.06)', borderTop:'2px solid var(--gold)', borderBottom:'1px solid var(--gold)' }}>
+                                    <td colSpan={7} style={{ padding:'6px 12px', background:'rgba(245,158,11,0.06)', borderTop:'2px solid var(--gold)', borderBottom:'1px solid var(--gold)' }}>
                                       <span style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'11px', color:'var(--gold)', letterSpacing:'0.08em' }}>SUBSCRIBER'S ACCOUNTS</span>
                                     </td>
                                   </tr>
@@ -1064,7 +1051,6 @@ export default function Dashboard() {
                         const totUnr = selected.reduce((s, r) => s + r._unr, 0)
                         const totRel = selected.reduce((s, r) => s + r._rel, 0)
                         const totMtf = selected.reduce((s, r) => s + r._mtf, 0)
-                        const totAvail = selected.filter(r => r._avail !== null).reduce((s, r) => s + r._avail, 0)
 
                         const adminRows = bd.filteredData.filter(r => r.isOwn || r.isFetched !== false)
                         const adminSelected = adminRows.filter(r => selectedAccounts.has(r.name))
@@ -1073,7 +1059,7 @@ export default function Dashboard() {
                         return (
                           <>
                             <tr>
-                              <td colSpan={8} style={{ padding:'6px 12px', background:'rgba(14,165,233,0.06)', borderTop:'2px solid var(--accent)', borderBottom:'1px solid var(--accent)' }}>
+                              <td colSpan={7} style={{ padding:'6px 12px', background:'rgba(14,165,233,0.06)', borderTop:'2px solid var(--accent)', borderBottom:'1px solid var(--accent)' }}>
                                 <span style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'11px', color:'var(--accent)', letterSpacing:'0.08em' }}>ADMIN'S ACCOUNTS</span>
                               </td>
                             </tr>
@@ -1091,19 +1077,18 @@ export default function Dashboard() {
                                 <td style={{ padding:'10px 12px', textAlign:'right', fontWeight:800, fontFamily:'DM Mono, monospace', fontSize:'14px', color:totUnr>=0?'var(--bull)':'var(--bear)' }}>{totUnr>=0?'+':'−'}Rs.{toINR(Math.abs(totUnr))}</td>
                                 <td style={{ padding:'10px 12px', textAlign:'right', fontWeight:800, fontFamily:'DM Mono, monospace', fontSize:'14px', color:totRel>=0?'var(--bull)':'var(--bear)' }}>{totRel>=0?'+':'−'}Rs.{toINR(Math.abs(totRel))}</td>
                                 <td style={{ padding:'10px 12px', textAlign:'right', color:'var(--gold)', fontFamily:'DM Mono, monospace', fontWeight:800, fontSize:'14px' }}>Rs.{toINRd(totMtf)}</td>
-                                <td style={{ padding:'10px 12px', textAlign:'right', fontFamily:'DM Mono, monospace', fontWeight:800, fontSize:'14px', color: totAvail >= 0 ? 'var(--bull)' : 'var(--bear)' }}>Rs.{toINR(Math.abs(totAvail))}</td>
                               </tr>
                             )}
                             {adminUnselected.length > 0 && (
                               <>
-                                <tr><td colSpan={8} style={{ padding:'6px 0', border:'none' }}></td></tr>
+                                <tr><td colSpan={7} style={{ padding:'6px 0', border:'none' }}></td></tr>
                                 {adminUnselected.map(renderRow)}
                               </>
                             )}
                             {unfetchedRows.length > 0 && (
                               <>
                                 <tr>
-                                  <td colSpan={8} style={{ padding:'6px 12px', background:'rgba(245,158,11,0.06)', borderTop:'2px solid var(--gold)', borderBottom:'1px solid var(--gold)' }}>
+                                  <td colSpan={7} style={{ padding:'6px 12px', background:'rgba(245,158,11,0.06)', borderTop:'2px solid var(--gold)', borderBottom:'1px solid var(--gold)' }}>
                                     <span style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'11px', color:'var(--gold)', letterSpacing:'0.08em' }}>SUBSCRIBER'S ACCOUNTS</span>
                                   </td>
                                 </tr>
