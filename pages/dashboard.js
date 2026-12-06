@@ -677,7 +677,8 @@ export default function Dashboard() {
       if (entryById[e.trade_id] === undefined) return
       byMonth[ym] = (byMonth[ym] || 0) + (Number(e.price) - entryById[e.trade_id]) * Number(e.quantity)
     })
-    const months = pnlMonths.map(m => byMonth[m.key] || 0)
+    // Whole rupees, so group rows and TOTAL add up exactly to the figures on screen
+    const months = pnlMonths.map(m => Math.round(byMonth[m.key] || 0))
     return { name: g.name, isOwn: g.isOwn, months, total: months.reduce((a,b) => a + b, 0), any: months.some(v => v !== 0) }
   })
   // Saved order first (rows not in it keep their natural order after), then hidden ones filtered out
@@ -687,9 +688,8 @@ export default function Dashboard() {
   }
   const isPnlHidden = k => pnlLayout.hidden.includes(k)
   const accountRowsSorted = pnlSort(monthlyRows, r => `a:${r.name}`)
-  const visibleAccountRows = accountRowsSorted.filter(r => !isPnlHidden(`a:${r.name}`))
-  // TOTAL adds up the accounts that are shown
-  const monthlyTotals = pnlMonths.map((_, i) => visibleAccountRows.reduce((s, r) => s + r.months[i], 0))
+  // TOTAL = every account (hiding a row only hides it from view; groups are subtotals, never added again)
+  const monthlyTotals = pnlMonths.map((_, i) => monthlyRows.reduce((s, r) => s + r.months[i], 0))
   // Drag-and-drop: put the dragged row where the target row is, among the rows on screen in its section
   const dropPnlRow = (keys, from, to) => {
     const i = keys.indexOf(from), j = keys.indexOf(to)
