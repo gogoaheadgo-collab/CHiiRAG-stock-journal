@@ -56,8 +56,8 @@ const COLUMN_INFO = {
   netPL: 'Net Sell Value − Net Buy Value − MTF Interest',
   plPct: 'Net P/L ÷ Net Buy Value',
   days: 'Sell Date − Buy Date',
-  slPct: 'SL % below initial buy. Auto = Risk ₹ × 100 ÷ (buy × qty). Editable — SL price and Risk % recalculate',
-  rfRR: 'R:R at which a tranche becomes risk-free (open risk 0)',
+  slPct: 'SL % below initial buy. Default = SL entered when the trade was registered (same ticker, same buy date, entry ± ₹5); else Risk ₹ × 100 ÷ (buy × qty). Editable — SL price and Risk % recalculate',
+  rfRR: 'R:R at which a tranche becomes risk-free (open risk 0). Default 2',
   openRisk: 'Initial: Risk ₹ until risk-free. Pyramid: SL % × buy × qty until risk-free. Risk-free tranches = 0',
   grossR: 'P/L % ÷ |Stop Loss %| (losses negative)',
   netR: 'Gross R × Risk % — % of account gained/lost',
@@ -322,7 +322,7 @@ function PortfolioSection({ p, data, strategies, onEdit, onDelete, onDownload, o
           <InputCell value={r.slPctOverridden ? -r.slPct * 100 : null} width={62} placeholder={r.slPctAuto !== null ? r.slPctAuto.toFixed(2) : '%'} onSave={v => v === null ? onSaveInput(r.initialIds, 'sl_pct', null) : saveInitialSL(r, v)} />%
         </span>
       )
-      case 'rfRR': return <InputCell value={r.rfRR} width={52} placeholder="e.g. 2" onSave={save('rf_rr')} />
+      case 'rfRR': return <InputCell value={r.rfRR} width={52} placeholder="2" onSave={save('rf_rr')} />
       case 'openRisk': return r.status !== 'Open' ? <Dash /> : r.openRiskUnknown ? <span style={{ color:'var(--bear)', fontSize:'10px' }} title="Missing Risk % or a pyramid SL %">set SL</span>
         : r.openRisk === 0 ? <span style={{ color:'var(--bull)', fontWeight:700 }}>0 <span style={{ fontSize:'9px' }}>RISK-FREE</span></span> : `₹${toINRd(r.openRisk)}`
       case 'dma20': return <InputCell value={r.dma20} width={70} onSave={save('dma20')} />
@@ -641,7 +641,7 @@ export default function RiskManagementPage() {
       members.forEach(m => memberTrades(m).forEach(t => { if (!seen.has(t.id) && String(t.entry_date).slice(0,10) >= START_DATE) { seen.add(t.id); all.push(t) } }))
       all.sort((a,b) => String(a.entry_date).localeCompare(String(b.entry_date)) || String(a.created_at).localeCompare(String(b.created_at)))
       // One row per position (ticker across all accounts); inputs are keyed by the position's first trade
-      const rows = buildPositions(all, execsByTrade, inputs, livePrices, excluded, p.portfolio_size)
+      const rows = buildPositions(all, execsByTrade, inputs, livePrices, excluded, p.portfolio_size, trades)  // own (admin) entries supply registered SL / setup
       const excludedRows = all.filter(t => excluded.has(t.id)).map(t => buildRow(t, execsByTrade[t.id] || [], undefined, livePrices[t.ticker]))
       // Portfolio Size, when entered, is the capital; otherwise fall back to net deposits + realised P/L
       const capital = Number(p.portfolio_size) > 0 ? Number(p.portfolio_size) : members.reduce((s,m) => s + memberCapital(m), 0)
