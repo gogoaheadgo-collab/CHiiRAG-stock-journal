@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase'
 import { differenceInDays } from 'date-fns'
 import Sidebar from '../components/Sidebar'
 import { FilterDropdown } from '../components/TableFilter'
+import { cachedJson, clearDataCache, getPrices } from '../lib/clientCache'
 
 const ADMIN_EMAIL = 'gogoaheadgo@gmail.com'
 const toINR = n => Number(n||0).toLocaleString('en-IN', { maximumFractionDigits:0 })
@@ -21,8 +22,9 @@ export default function AllTradesPage() {
   const [livePrices, setLivePrices] = useState({})
 
   const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token
-  const fetchPrice = async (ticker) => {
-    try { const r = await fetch(`/api/stock/${ticker}`); const d = await r.json(); if (d.price) setLivePrices(prev => ({...prev,[ticker]:d})) } catch {}
+  const fetchPrices = async (tickers) => {
+    const px = await getPrices(tickers)   // one batch call, reused 15 min
+    setLivePrices(prev => ({ ...prev, ...px }))
   }
 
   // ── Auth ──
@@ -60,23 +62,19 @@ export default function AllTradesPage() {
       ;(execsData || []).forEach(e => { if (execMap[e.trade_id] !== undefined) execMap[e.trade_id].push(e) })
       setOwnExecs(execMap)
       // Fetch prices for own open trades
-      const symbols = [...new Set(tData.filter(t=>t.status==='OPEN').map(t=>t.ticker))]
-      symbols.forEach(fetchPrice)
+      fetchPrices(tData.filter(t=>t.status==='OPEN').map(t=>t.ticker))
     }
 
     // 2. All subscribers (admin only)
     if (session.user.email === ADMIN_EMAIL) {
-      const sRes = await fetch('/api/admin/subscribers', { headers:{ Authorization:`Bearer ${token}` } })
-      const sData = await sRes.json()
+      const sData = await cachedJson('/api/admin/subscribers', token)
       if (Array.isArray(sData)) {
         const nonAdmin = sData.filter(s => s.email !== ADMIN_EMAIL)
         const groups = await Promise.all(nonAdmin.map(async sub => {
-          const res = await fetch(`/api/admin/subscriber-trades?user_id=${sub.id}`, { headers:{ Authorization:`Bearer ${token}` } })
-          const d = await res.json()
+          const d = (await cachedJson(`/api/admin/subscriber-trades?user_id=${sub.id}`, token)) || {}
           const trades = d.trades || []
           const execs  = d.executions || []
-          const syms = [...new Set(trades.filter(t=>t.status==='OPEN').map(t=>t.ticker))]
-          syms.forEach(fetchPrice)
+          fetchPrices(trades.filter(t=>t.status==='OPEN').map(t=>t.ticker))
           const execMap = {}
           trades.forEach(t => { execMap[t.id] = execs.filter(e=>e.trade_id===t.id) })
           return { sub, trades, execMap }
@@ -163,6 +161,7 @@ export default function AllTradesPage() {
     const total = importModal.rows.length
     setImporting(false)
     setImportModal(null)
+    clearDataCache()   // imported straight into Supabase, so drop cached page data
     await loadAll()
     alert(`Imported ${count} of ${total} trades successfully.`)
   }

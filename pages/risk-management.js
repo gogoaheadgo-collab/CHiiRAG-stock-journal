@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase'
 import Sidebar from '../components/Sidebar'
 import { buildRow, buildPositions, summarize } from '../lib/riskCalc'
 import { COLUMNS, downloadRiskWorkbook } from '../lib/riskExcel'
+import { cachedJson, getPrices } from '../lib/clientCache'
 
 const ADMIN = 'gogoaheadgo@gmail.com'
 // Only trades bought on or after this date are part of Risk Management
@@ -555,8 +556,8 @@ export default function RiskManagementPage() {
     const token = await getToken()
     if (!token) return
     const [mirror, all] = await Promise.all([
-      fetch('/api/admin/mirror', { headers:{ Authorization:`Bearer ${token}` } }).then(r => r.json()).catch(() => []),
-      fetch('/api/admin/all-subscribers', { headers:{ Authorization:`Bearer ${token}` } }).then(r => r.json()).catch(() => []),
+      cachedJson('/api/admin/mirror', token).then(d => d || []),
+      cachedJson('/api/admin/all-subscribers', token).then(d => d || []),
     ])
     const map = {}
     ;(Array.isArray(all) ? all : []).forEach(s => { map[s.id] = { id: s.id, name: s.name || s.email } })
@@ -566,7 +567,7 @@ export default function RiskManagementPage() {
     setSubscribers(subs)
     subs.forEach(async s => {
       try {
-        const d = await fetch(`/api/admin/subscriber-trades?user_id=${s.id}`, { headers:{ Authorization:`Bearer ${token}` } }).then(r => r.json())
+        const d = await cachedJson(`/api/admin/subscriber-trades?user_id=${s.id}`, token)
         if (d.trades) setSubData(prev => ({ ...prev, [s.id]: d }))
       } catch {}
     })
@@ -621,14 +622,11 @@ export default function RiskManagementPage() {
   useEffect(() => {
     const tickers = new Set()
     portfolios.forEach(p => (p.members || []).forEach(m => memberTrades(m).forEach(t => { if (t.status !== 'CLOSED') tickers.add(t.ticker) })))
-    tickers.forEach(async ticker => {
-      if (fetchedTickers.current.has(ticker)) return
-      fetchedTickers.current.add(ticker)
-      try {
-        const d = await fetch(`/api/stock/${ticker}`).then(r => r.json())
-        if (d.price) setLivePrices(prev => ({ ...prev, [ticker]: d.price }))
-      } catch {}
-    })
+    const fresh = [...tickers].filter(t => !fetchedTickers.current.has(t))
+    if (!fresh.length) return
+    fresh.forEach(t => fetchedTickers.current.add(t))
+    // One batch call, reused 15 min (lib/clientCache.js)
+    getPrices(fresh).then(px => setLivePrices(prev => ({ ...prev, ...Object.fromEntries(Object.entries(px).map(([t, q]) => [t, q.price])) })))
   }, [portfolios, memberTrades])
 
   const portfolioData = useMemo(() => {

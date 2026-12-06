@@ -8,7 +8,6 @@ const ITEMS = [
   { label: 'Fund Management', path: '/fund-management', icon: '◆' },
   { label: 'Risk Management', path: '/risk-management', icon: '◬' },
   { label: 'Bank',            path: '/bank',            icon: '◧' },
-  { label: 'Notes',           path: '/notes',           icon: '◱' },
   { label: 'Revenue Sharing', path: '/revenue-sharing', icon: '◍' },
 ]
 const ADMIN_ITEMS = [

@@ -80,18 +80,31 @@ export const createAccount = (name: string, available_fund?: number) => apiFetch
 export const topupAccountFund = (id: string, add_amount: number) => apiFetch('accounts', { method: 'PATCH', body: JSON.stringify({ id, add_amount }) })
 export const deleteAccount = (id: string, name: string) => apiFetch('accounts', { method: 'DELETE', body: JSON.stringify({ id, name }) })
 
-// ── Notes ────────────────────────────────────────────────────────────────────
-export const getNotes      = (params?: { date?: string; search?: string; shared?: string }) => {
-  const q = new URLSearchParams(params as any).toString()
-  return apiFetch(`notes${q ? '?' + q : ''}`)
-}
-export const saveNote      = (body: any) => apiFetch('notes', { method: 'POST', body: JSON.stringify(body) })
-
 // ── Ticker Search ────────────────────────────────────────────────────────────
 export const searchTicker = (q: string) => apiFetch(`ticker-search?q=${encodeURIComponent(q)}`)
 
 // ── Stock Price ──────────────────────────────────────────────────────────────
 export const getStockPrice = (symbol: string) => apiFetch(`stock/${symbol}`)
+
+// Live prices for many tickers in one request, kept 15 min in memory so switching tabs
+// doesn't re-fetch. Returns { TICKER: price }.
+const PRICE_TTL = 15 * 60 * 1000
+const priceMem: Record<string, { ts: number; price: number }> = {}
+export const getStockPrices = async (tickers: string[], force = false): Promise<Record<string, number>> => {
+  const want = [...new Set(tickers.filter(Boolean).map(t => t.toUpperCase()))]
+  const now = Date.now()
+  const stale = want.filter(t => force || !priceMem[t] || now - priceMem[t].ts >= PRICE_TTL)
+  for (let i = 0; i < stale.length; i += 50) {
+    const part = stale.slice(i, i + 50).sort()
+    try {
+      const d = await apiFetch(`prices?symbols=${encodeURIComponent(part.join(','))}`)
+      Object.entries(d || {}).forEach(([t, q]: [string, any]) => { if (q?.price) priceMem[t] = { ts: Date.now(), price: q.price } })
+    } catch {}
+  }
+  const out: Record<string, number> = {}
+  want.forEach(t => { if (priceMem[t]) out[t] = priceMem[t].price })
+  return out
+}
 
 // ── Access / Approval ────────────────────────────────────────────────────────
 export const checkAccess   = () => apiFetch('access')

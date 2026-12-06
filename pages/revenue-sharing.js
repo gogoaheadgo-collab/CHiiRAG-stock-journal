@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase'
 import { differenceInDays } from 'date-fns'
 import Sidebar from '../components/Sidebar'
 import { useTableFilter, FilterDropdown } from '../components/TableFilter'
+import { cachedJson } from '../lib/clientCache'
 
 function triggerCSVDownload(csvContent, filename) {
   if (typeof window === 'undefined') return
@@ -309,8 +310,7 @@ export default function RevenueSharingPage() {
   const loadSubscribers = async () => {
     setLoading(true)
     const token = await getToken()
-    const res = await fetch('/api/admin/subscribers', { headers:{ Authorization:`Bearer ${token}` } })
-    const data = await res.json()
+    const data = await cachedJson('/api/admin/subscribers', token)
     if (Array.isArray(data)) setSubscribers(data.filter(s => s.email !== ADMIN_EMAIL))
     setLoading(false)
   }
@@ -342,8 +342,7 @@ export default function RevenueSharingPage() {
     setSelectedSub(sub); setSubTrades([]); setSubExecs([])
     setSubLoading(true)
     const token = await getToken()
-    const res = await fetch(`/api/admin/subscriber-trades?user_id=${sub.id}`, { headers:{ Authorization:`Bearer ${token}` } })
-    const data = await res.json()
+    const data = (await cachedJson(`/api/admin/subscriber-trades?user_id=${sub.id}`, token)) || {}
     const loadedTrades = data.trades || []
     const loadedExecs  = data.executions || []
     setSubTrades(loadedTrades); setSubExecs(loadedExecs)

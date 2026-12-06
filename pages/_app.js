@@ -1,5 +1,9 @@
 import '../styles/globals.css'
 import Head from 'next/head'
+import { installWriteInvalidation } from '../lib/clientCache'
+
+// Any save to /api/* clears the cached page data (see lib/clientCache.js)
+if (typeof window !== 'undefined') installWriteInvalidation()
 
 export default function App({ Component, pageProps }) {
   return (

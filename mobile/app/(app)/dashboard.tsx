@@ -4,7 +4,7 @@ import {
   TouchableOpacity,
 } from 'react-native'
 import {
-  getTrades, getStockPrice, getAdminMirror,
+  getTrades, getStockPrices, getAdminMirror,
   getSubscriberTrades, getSharedAccountTrades,
 } from '../../lib/api'
 import { supabase } from '../../lib/supabase'
@@ -265,12 +265,7 @@ export default function DashboardScreen() {
 
   const fetchPrices = useCallback((tradeList: any[]) => {
     const tickers = [...new Set(tradeList.filter(t => t.status === 'OPEN').map(t => t.ticker))]
-    tickers.forEach(async ticker => {
-      try {
-        const d = await getStockPrice(ticker)
-        if (d?.price) setLivePrices(prev => ({ ...prev, [ticker]: d.price }))
-      } catch {}
-    })
+    getStockPrices(tickers as string[]).then(px => setLivePrices(prev => ({ ...prev, ...px })))
   }, [])
 
   const load = useCallback(async () => {

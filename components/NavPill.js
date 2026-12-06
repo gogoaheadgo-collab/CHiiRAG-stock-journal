@@ -14,7 +14,6 @@ export default function NavPill({ active, isAdmin }) {
       { label: 'All Trades', path: '/all-trades' },
     ] : []),
     { label: 'Revenue Sharing', path: '/revenue-sharing' },
-    { label: 'Notes', path: '/notes' },
   ]
 
   // Close drawer on route change

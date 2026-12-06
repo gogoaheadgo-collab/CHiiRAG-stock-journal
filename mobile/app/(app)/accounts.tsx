@@ -5,7 +5,7 @@ import {
 } from 'react-native'
 import {
   getAccounts, createAccount, deleteAccount, topupAccountFund, getTrades, getExecutionsForTrades,
-  getAdminMirror, getSubscriberTrades, getSharedAccountTrades, createTrade, getStockPrice,
+  getAdminMirror, getSubscriberTrades, getSharedAccountTrades, createTrade, getStockPrices,
   searchTicker,
 } from '../../lib/api'
 import { useAuth } from '../../context/AuthContext'
@@ -125,12 +125,7 @@ export default function AccountsScreen() {
 
       // Fetch live prices for ALL open trades (own + mirrored/shared)
       const openTickers = [...new Set(allOpenTrades.map((t: any) => t.ticker as string))]
-      openTickers.forEach(async ticker => {
-        try {
-          const d = await getStockPrice(ticker)
-          if (d?.price) setLivePrices(prev => ({ ...prev, [ticker]: d.price }))
-        } catch {}
-      })
+      getStockPrices(openTickers).then(px => setLivePrices(prev => ({ ...prev, ...px })))
     } catch { /* empty */ }
     finally { setLoading(false); setRefreshing(false) }
   }, [isAdmin])

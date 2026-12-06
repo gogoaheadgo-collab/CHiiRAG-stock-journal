@@ -4,7 +4,7 @@ import {
   RefreshControl, ActivityIndicator, TextInput,
 } from 'react-native'
 import {
-  getTrades, getExecutionsForTrades, getStockPrice, getAdminMirror,
+  getTrades, getExecutionsForTrades, getStockPrices, getAdminMirror,
   getSubscriberTrades, getSharedAccountTrades,
 } from '../../lib/api'
 import { useAuth } from '../../context/AuthContext'
@@ -105,12 +105,7 @@ export default function TradesScreen() {
 
       // Fetch live prices for open trades
       const openTickers = [...new Set(allItems.filter(i => i.trade.status === 'OPEN').map(i => i.trade.ticker as string))]
-      openTickers.forEach(async ticker => {
-        try {
-          const d = await getStockPrice(ticker)
-          if (d?.price) setLivePrices(prev => ({ ...prev, [ticker]: d.price }))
-        } catch {}
-      })
+      getStockPrices(openTickers).then(px => setLivePrices(prev => ({ ...prev, ...px })))
     } catch {}
     finally { setLoading(false); setRefreshing(false) }
   }, [isAdmin])

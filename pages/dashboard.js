@@ -7,6 +7,8 @@ import jsPDF from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import { useTableFilter, FilterDropdown } from '../components/TableFilter'
 import Sidebar from '../components/Sidebar'
+import { cachedJson, getPrices } from '../lib/clientCache'
+import { getOwnData } from '../lib/ownData'
 
 const ADMIN = 'gogoaheadgo@gmail.com'
 
@@ -311,11 +313,7 @@ export default function Dashboard() {
   const loadData = useCallback(async (silent = false) => {
     if (!session) return
     if (!silent) setLoading(prev => trades.length === 0 ? true : prev)
-    const [{ data: tradesData }, { data: execsData }, { data: accountsData }] = await Promise.all([
-      supabase.from('trades').select('*').eq('user_id', session.user.id).order('entry_date', { ascending: false }),
-      supabase.from('executions').select('*').eq('user_id', session.user.id).order('date', { ascending: true }),
-      supabase.from('accounts').select('id, name, available_fund').eq('user_id', session.user.id),
-    ])
+    const { tData: tradesData, eData: execsData, aData: accountsData } = await getOwnData(session.user.id)
     if (Array.isArray(accountsData)) setOwnAccounts(accountsData)
     if (Array.isArray(tradesData)) {
       setTrades(tradesData)
@@ -323,28 +321,18 @@ export default function Dashboard() {
       tradesData.forEach(t => { execMap[t.id] = [] })
       ;(execsData || []).forEach(e => { if (execMap[e.trade_id] !== undefined) execMap[e.trade_id].push(e) })
       setExecutions(execMap)
-      const tickers = [...new Set(tradesData.filter(t=>t.status==='OPEN').map(t=>t.ticker))]
-      tickers.forEach(async ticker => {
-        try { const r = await fetch(`/api/stock/${ticker}`); const d = await r.json(); if (d.price) setLivePrices(prev=>({...prev,[ticker]:d})) } catch {}
-      })
+      getPrices(tradesData.filter(t=>t.status==='OPEN').map(t=>t.ticker)).then(px => setLivePrices(prev => ({ ...prev, ...px })))
     }
     setLoading(false)
     // Fetch result announcements (no auth required)
     try {
-      const ra = await fetch('/api/result-announcements')
-      const raData = await ra.json()
+      const raData = await cachedJson('/api/result-announcements', '')
       if (Array.isArray(raData)) setResultAnnouncements(raData)
     } catch {}
   }, [session])
 
   useEffect(() => { if (session) loadData() }, [session, loadData])
 
-  // Refresh silently on tab focus — no spinner, always fresh data
-  useEffect(() => {
-    const onFocus = () => { if (session) loadData(true) }
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
-  }, [session, loadData])
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -366,16 +354,12 @@ export default function Dashboard() {
     const load = async () => {
       const token = await getToken()
       // Use dedicated subscriber endpoint — not admin-only one
-      const res = await fetch('/api/shared-account-trades', { headers:{ Authorization:`Bearer ${token}` } })
-      const data = await res.json()
-      if (data.error || !data.trades) return
+      const data = await cachedJson('/api/shared-account-trades', token)
+      if (!data || data.error || !data.trades) return
       setSharedAdminTrades(data.trades)
       setSharedAdminExecs(data.executions||[])
       // Fetch live prices for shared open trades
-      const tickers = [...new Set(data.trades.filter(t=>t.status==='OPEN').map(t=>t.ticker))]
-      tickers.forEach(async ticker => {
-        try { const r = await fetch(`/api/stock/${ticker}`); const d = await r.json(); if (d.price) setLivePrices(prev=>({...prev,[ticker]:d})) } catch {}
-      })
+      getPrices(data.trades.filter(t=>t.status==='OPEN').map(t=>t.ticker)).then(px => setLivePrices(prev => ({ ...prev, ...px })))
     }
     load()
   }, [session])
@@ -384,12 +368,10 @@ export default function Dashboard() {
     if (session?.user?.email !== ADMIN) return
     const load = async () => {
       const token = await getToken()
-      const [res, resAll] = await Promise.all([
-        fetch('/api/admin/mirror', { headers:{ Authorization:`Bearer ${token}` } }),
-        fetch('/api/admin/all-subscribers', { headers:{ Authorization:`Bearer ${token}` } }),
+      const [data, allSubs] = await Promise.all([
+        cachedJson('/api/admin/mirror', token),
+        cachedJson('/api/admin/all-subscribers', token),
       ])
-      const data = await res.json()
-      const allSubs = await resAll.json()
       if (!Array.isArray(data)) return
       setMirroredAccounts(data)
       if (Array.isArray(allSubs)) setAllSubscribers(allSubs)
@@ -398,16 +380,12 @@ export default function Dashboard() {
         ...(Array.isArray(allSubs) ? allSubs.filter(s => !data.some(m => m.subscriber_id === s.id)).map(s => ({ id: s.id, name: s.name, isMirrored: false })) : [])
       ]
       allToFetch.forEach(async m => {
-        const r = await fetch(`/api/admin/subscriber-trades?user_id=${m.id}`, { headers:{ Authorization:`Bearer ${token}` } })
-        const d = await r.json()
-        if (d.trades) {
+        const d = await cachedJson(`/api/admin/subscriber-trades?user_id=${m.id}`, token)
+        if (d?.trades) {
           setMirroredTrades(prev=>({...prev,[m.id]:d.trades}))
           setMirroredExecs(prev=>({...prev,[m.id]:d.executions||[]}))
           setMirroredSubAccounts(prev=>({...prev,[m.id]:d.accounts||[]}))
-          const tickers = [...new Set(d.trades.filter(t=>t.status==='OPEN').map(t=>t.ticker))]
-          tickers.forEach(async ticker => {
-            try { const pr = await fetch(`/api/stock/${ticker}`); const pd = await pr.json(); if (pd.price) setLivePrices(prev=>({...prev,[ticker]:pd})) } catch {}
-          })
+          getPrices(d.trades.filter(t=>t.status==='OPEN').map(t=>t.ticker)).then(px => setLivePrices(prev => ({ ...prev, ...px })))
         }
       })
     }

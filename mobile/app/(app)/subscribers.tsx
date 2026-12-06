@@ -5,7 +5,7 @@ import {
 } from 'react-native'
 import {
   getSubscribers, getPendingUsers, approveUser,
-  deleteSubscriber, getSubscriberTrades, getStockPrice,
+  deleteSubscriber, getSubscriberTrades, getStockPrices,
 } from '../../lib/api'
 import { useAuth } from '../../context/AuthContext'
 import { colors, font, spacing, radius } from '../../lib/theme'
@@ -75,14 +75,7 @@ export default function SubscribersScreen() {
       const openTickers = [...new Set(
         trades.filter((t: any) => t.status === 'OPEN').map((t: any) => t.ticker as string)
       )]
-      const prices: Record<string, number> = {}
-      await Promise.all(openTickers.map(async ticker => {
-        try {
-          const d = await getStockPrice(ticker)
-          if (d?.price) prices[ticker] = d.price
-        } catch {}
-      }))
-      setDetailPrices(prices)
+      setDetailPrices(await getStockPrices(openTickers))
     } catch { setDetailTrades([]); setDetailExecs([]) }
     finally { setDetailLoad(false) }
   }

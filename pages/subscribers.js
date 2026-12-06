@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase'
 import { differenceInDays } from 'date-fns'
 import Sidebar from '../components/Sidebar'
 import { useTableFilter, FilterDropdown } from '../components/TableFilter'
+import { cachedJson, getPrices } from '../lib/clientCache'
 
 function triggerCSVDownload(csvContent, filename) {
   if (typeof window === 'undefined') return
@@ -178,21 +179,11 @@ export default function SubscribersPage() {
     try {
       const token = session?.access_token || (await supabase.auth.getSession()).data.session?.access_token
       if (!token) { setSubLoading(false); return }
-      const res = await fetch(`/api/admin/subscriber-trades?user_id=${sub.id}`, { headers:{ Authorization:`Bearer ${token}` } })
-      const text = await res.text()
-      let data
-      try { data = JSON.parse(text) } catch { console.error('Parse error:', text); setSubLoading(false); return }
-      if (data.error) { console.error('API error:', data); setSubLoading(false); return }
+      const data = await cachedJson(`/api/admin/subscriber-trades?user_id=${sub.id}`, token)
+      if (!data || data.error) { console.error('API error:', data); setSubLoading(false); return }
       setSubTrades(data.trades || [])
       setSubExecs(data.executions || [])
-      const tickers = [...new Set((data.trades||[]).filter(t=>t.status==='OPEN').map(t=>t.ticker))]
-      tickers.forEach(async ticker => {
-        try {
-          const r = await fetch(`/api/stock/${ticker}`)
-          const d = await r.json()
-          if (d.price) setLivePrices(prev => ({ ...prev, [ticker]: d }))
-        } catch {}
-      })
+      getPrices((data.trades||[]).filter(t=>t.status==='OPEN').map(t=>t.ticker)).then(px => setLivePrices(prev => ({ ...prev, ...px })))
     } catch(e) { console.error('loadSubscriberTrades error:', e) }
     setSubLoading(false)
   }

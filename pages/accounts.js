@@ -8,6 +8,8 @@ import EditTradeModal from '../components/EditTradeModal'
 import ExecutionPanel from '../components/ExecutionPanel'
 import Sidebar from '../components/Sidebar'
 import { useTableFilter, FilterDropdown } from '../components/TableFilter'
+import { cachedJson, clearDataCache, getPrices, PRICE_TTL } from '../lib/clientCache'
+import { getOwnData } from '../lib/ownData'
 
 function triggerCSVDownload(csvContent, filename) {
   if (typeof window === 'undefined') return
@@ -372,7 +374,7 @@ export default function AccountsPage() {
   const [executions, setExecutions] = useState({})
   const [showNewAccount, setShowNewAccount] = useState(false)
   const [newAccountName, setNewAccountName] = useState('')
-  const [countdown, setCountdown] = useState(60)
+  const [countdown, setCountdown] = useState(PRICE_TTL / 1000)
   const [mirroredAccounts, setMirroredAccounts] = useState([])
   const [mirroredTrades, setMirroredTrades] = useState({})
   const [mirroredExecs, setMirroredExecs] = useState({})
@@ -406,7 +408,7 @@ export default function AccountsPage() {
   }, [])
 
   useEffect(() => {
-    const t = setInterval(() => setCountdown(c => c<=1?60:c-1), 1000)
+    const t = setInterval(() => setCountdown(c => c<=1 ? PRICE_TTL/1000 : c-1), 1000)
     return () => clearInterval(t)
   }, [])
 
@@ -416,28 +418,21 @@ export default function AccountsPage() {
 
   const loadMirroredTrades = useCallback(async (subscriber_id, token) => {
     const t = token || (await supabase.auth.getSession()).data.session?.access_token
-    const res = await fetch(`/api/admin/subscriber-trades?user_id=${subscriber_id}`, { headers:{ Authorization:`Bearer ${t}` } })
-    const data = await res.json()
-    if (data.trades) {
+    const data = await cachedJson(`/api/admin/subscriber-trades?user_id=${subscriber_id}`, t)
+    if (data?.trades) {
       setMirroredTrades(prev => ({ ...prev, [subscriber_id]: data.trades }))
       setMirroredExecs(prev => ({ ...prev, [subscriber_id]: data.executions || [] }))
       setMirroredAcctLists(prev => ({ ...prev, [subscriber_id]: data.accounts || [] }))
-      const tickers = [...new Set(data.trades.filter(t=>t.status==='OPEN').map(t=>t.ticker))]
-      tickers.forEach(async ticker => {
-        try {
-          const r = await fetch(`/api/stock/${ticker}`)
-          const d = await r.json()
-          if (d.price) setLivePrices(prev => ({ ...prev, [ticker]: d }))
-        } catch {}
-      })
+      const tickers = data.trades.filter(t=>t.status==='OPEN').map(t=>t.ticker)
+      const px = await getPrices(tickers)
+      setLivePrices(prev => ({ ...prev, ...px }))
     }
   }, [])
 
   const loadMirroredAccounts = useCallback(async () => {
     const token = await getToken()
     if (!token) return
-    const res = await fetch('/api/admin/mirror', { headers:{ Authorization:`Bearer ${token}` } })
-    const data = await res.json()
+    const data = await cachedJson('/api/admin/mirror', token)
     if (!Array.isArray(data)) return
     setMirroredAccounts(data)
     data.forEach(m => loadMirroredTrades(m.subscriber_id, token))
@@ -447,13 +442,14 @@ export default function AccountsPage() {
     if (!session) return
     // Only show spinner on first load (no data yet), never on focus/tab-switch refresh
     if (!silent) setLoading(prev => trades.length === 0 ? true : prev)
-    const [{ data: tData }, { data: aData }] = await Promise.all([
-      supabase.from('trades').select('*').eq('user_id', session.user.id).order('entry_date', { ascending: false }),
-      supabase.from('accounts').select('*').eq('user_id', session.user.id).order('name'),
-    ])
+    const uid = session.user.id
+    const { tData, aData, eData } = await getOwnData(uid)   // reused 15 min across pages; saves clear it
     if (Array.isArray(tData)) {
       setTrades(tData)
-      await fetchAllExecutions(tData)
+      const map = {}
+      tData.forEach(t => { map[t.id] = [] })
+      eData.forEach(e => { if (map[e.trade_id] !== undefined) map[e.trade_id].push(e) })
+      setExecutions(map)
     }
     if (Array.isArray(aData)) {
       setAccounts(aData)
@@ -464,50 +460,31 @@ export default function AccountsPage() {
 
   useEffect(() => { if (session) loadData() }, [session, loadData])
 
-  // Refresh silently on tab focus — no spinner, always fresh
-  useEffect(() => {
-    const onFocus = () => { if (session) loadData(true) }
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
-  }, [session, loadData])
-
   useEffect(() => {
     if (!session) return
     if (isAdmin) {
       loadMirroredAccounts()
       loadAccountShares()
       loadSubscribersForShare()
-      const onFocus = () => loadMirroredAccounts()
-      window.addEventListener('focus', onFocus)
-      return () => window.removeEventListener('focus', onFocus)
     } else {
       loadSharedAdminAccounts()
     }
   }, [session, isAdmin, loadMirroredAccounts])
 
-  const fetchPrice = useCallback(async (ticker) => {
-    try {
-      const res = await fetch(`/api/stock/${ticker}`)
-      const data = await res.json()
-      if (data.price) setLivePrices(prev => ({ ...prev, [ticker]:data }))
-    } catch {}
-  }, [])
+  // Live prices: one batch call, reused for 15 min (lib/clientCache.js)
+  const refreshPrices = async (force = false) => {
+    const open = [...trades, ...sharedAdminTrades, ...Object.values(mirroredTrades).flat()].filter(t => t.status === 'OPEN').map(t => t.ticker)
+    if (!open.length) return
+    const px = await getPrices(open, { force })
+    setLivePrices(prev => ({ ...prev, ...px }))
+  }
 
   useEffect(() => {
-    if (!session) return
-    // Fetch prices for own trades
-    const ownSymbols = [...new Set(trades.filter(t => t.status==='OPEN').map(t => t.ticker))]
-    // Also fetch for shared admin trades
-    const sharedSymbols = [...new Set(sharedAdminTrades.filter(t => t.status==='OPEN').map(t => t.ticker))]
-    const allSymbols = [...new Set([...ownSymbols, ...sharedSymbols])]
-    allSymbols.forEach(fetchPrice)
+    if (session) refreshPrices()
   }, [trades, sharedAdminTrades, session]) // eslint-disable-line
 
   useEffect(() => {
-    if (countdown===60 && session && trades.length) {
-      const symbols = [...new Set(trades.filter(t => t.status==='OPEN').map(t => t.ticker))]
-      symbols.forEach(fetchPrice)
-    }
+    if (countdown === PRICE_TTL/1000 && session && trades.length) refreshPrices()
   }, [countdown]) // eslint-disable-line
 
   const fetchExecutions = async (tradeId) => {
@@ -515,15 +492,6 @@ export default function AccountsPage() {
     if (Array.isArray(data)) setExecutions(prev => ({ ...prev, [tradeId]: data }))
   }
 
-  const fetchAllExecutions = async (tradeList) => {
-    if (!tradeList.length) { setExecutions({}); return }
-    const tradeIds = tradeList.map(t => t.id)
-    const { data } = await supabase.from('executions').select('*').in('trade_id', tradeIds).eq('user_id', session.user.id).order('date', { ascending: true })
-    const map = {}
-    tradeList.forEach(t => { map[t.id] = [] })
-    ;(data || []).forEach(e => { if (map[e.trade_id] !== undefined) map[e.trade_id].push(e) })
-    setExecutions(map) // full replace — removes orphaned execs from deleted trades
-  }
 
   const addExecution = async (tradeId, execution) => {
     const token = await getToken()
@@ -646,16 +614,14 @@ export default function AccountsPage() {
   // Load account shares (admin)
   const loadAccountShares = async () => {
     const token = await getToken()
-    const res = await fetch('/api/account-shares', { headers:{ Authorization:`Bearer ${token}` } })
-    const data = await res.json()
+    const data = await cachedJson('/api/account-shares', token)
     if (Array.isArray(data)) setAccountShares(data)
   }
 
   // Load subscriber list for share picker (admin)
   const loadSubscribersForShare = async () => {
     const token = await getToken()
-    const res = await fetch('/api/admin/subscribers', { headers:{ Authorization:`Bearer ${token}` } })
-    const data = await res.json()
+    const data = await cachedJson('/api/admin/subscribers', token)
     if (Array.isArray(data)) setSubscribers(data.filter(s => s.email !== 'gogoaheadgo@gmail.com'))
   }
 
@@ -675,9 +641,8 @@ export default function AccountsPage() {
     const token = await getToken()
     if (!token) return
     // Single dedicated endpoint — handles auth + filtering server-side
-    const res = await fetch('/api/shared-account-trades', { headers:{ Authorization:`Bearer ${token}` } })
-    const data = await res.json()
-    if (data.error) { console.error('loadSharedAdminAccounts:', data.error); return }
+    const data = await cachedJson('/api/shared-account-trades', token)
+    if (!data || data.error) { console.error('loadSharedAdminAccounts:', data?.error); return }
     setSharedAdminTrades(data.trades || [])
     setSharedAdminExecs(data.executions || [])
   }
@@ -864,9 +829,9 @@ export default function AccountsPage() {
       <main className="sidebar-offset" style={{ padding:'28px 32px 40px' }}>
 
         <div style={{ display:'flex', justifyContent:'flex-end', gap:'8px', marginBottom:'16px', alignItems:'center' }}>
-          <button onClick={() => { loadData(); if(isAdmin) loadMirroredAccounts() }}
+          <button title="Reload data and live prices now" onClick={async () => { clearDataCache(); setCountdown(PRICE_TTL/1000); await Promise.all([loadData(), isAdmin ? loadMirroredAccounts() : loadSharedAdminAccounts()]); refreshPrices(true) }}
             style={{ background:'none', border:'1px solid var(--border)', borderRadius:'4px', color:'var(--muted)', cursor:'pointer', fontSize:'11px', padding:'4px 10px', fontFamily:'DM Mono, monospace' }}>
-            ↻ {openTrades.length > 0 ? `${countdown}s` : 'Refresh'}
+            ↻ {openTrades.length > 0 ? `${Math.floor(countdown/60)}:${String(countdown%60).padStart(2,'0')}` : 'Refresh'}
           </button>
           <button onClick={() => setShowAdd(true)} className="btn btn-primary" style={{ padding:'6px 14px', fontSize:'11px' }}>+ New Trade</button>
         </div>

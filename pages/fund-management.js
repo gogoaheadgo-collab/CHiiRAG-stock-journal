@@ -3,6 +3,7 @@ import Head from 'next/head'
 import { useRouter } from 'next/router'
 import { supabase } from '../lib/supabase'
 import Sidebar from '../components/Sidebar'
+import { cachedJson } from '../lib/clientCache'
 
 const ADMIN = 'gogoaheadgo@gmail.com'
 const ALL_ACCOUNTS = '__ALL__'
@@ -126,9 +127,8 @@ export default function FundManagementPage() {
   // Admin: pull every subscriber's trades/executions/fund-flows so "All Accounts" can aggregate them
   const loadMirroredTrades = useCallback(async (subscriber_id, token) => {
     const t = token || (await supabase.auth.getSession()).data.session?.access_token
-    const res = await fetch(`/api/admin/subscriber-trades?user_id=${subscriber_id}`, { headers:{ Authorization:`Bearer ${t}` } })
-    const data = await res.json()
-    if (data.trades) {
+    const data = await cachedJson(`/api/admin/subscriber-trades?user_id=${subscriber_id}`, t)
+    if (data?.trades) {
       setMirroredTrades(prev => ({ ...prev, [subscriber_id]: data.trades }))
       setMirroredExecs(prev => ({ ...prev, [subscriber_id]: data.executions || [] }))
       setMirroredFundFlows(prev => ({ ...prev, [subscriber_id]: data.fund_flows || [] }))
@@ -140,12 +140,10 @@ export default function FundManagementPage() {
     if (!token) return
     // Consolidate ALL subscribers (mirrored or not) — mirror status only affects live-sync elsewhere,
     // it should not gate which accounts show up in the "All Accounts" capital ledger.
-    const [res, resAll] = await Promise.all([
-      fetch('/api/admin/mirror', { headers:{ Authorization:`Bearer ${token}` } }),
-      fetch('/api/admin/all-subscribers', { headers:{ Authorization:`Bearer ${token}` } }),
+    const [data, allSubs] = await Promise.all([
+      cachedJson('/api/admin/mirror', token),
+      cachedJson('/api/admin/all-subscribers', token),
     ])
-    const data = await res.json()
-    const allSubs = await resAll.json()
     if (!Array.isArray(data)) return
     setMirroredAccounts(data)
     if (Array.isArray(allSubs)) setAllSubscribers(allSubs)
