@@ -307,6 +307,14 @@ export default function Dashboard() {
   })
   const [groupModal, setGroupModal] = useState(null)   // { id?, name, members: [] }
   const savePnlGroups = list => { setPnlGroups(list); try { localStorage.setItem('dashboard_pnl_groups', JSON.stringify(list)) } catch {} }
+  // Monthly P&L table: row order and hidden rows (saved in this browser). Keys: 'g:<id>' / 'a:<name>'
+  const [pnlLayout, setPnlLayout] = useState(() => {
+    const empty = { order: [], hidden: [] }
+    if (typeof window === 'undefined') return empty
+    try { return { ...empty, ...JSON.parse(localStorage.getItem('dashboard_pnl_layout') || '{}') } } catch { return empty }
+  })
+  const [showHiddenPnl, setShowHiddenPnl] = useState(false)
+  const savePnlLayout = next => { setPnlLayout(next); try { localStorage.setItem('dashboard_pnl_layout', JSON.stringify(next)) } catch {} }
   // Monthly P&L table: FY start year (Apr–Mar)
   const [pnlFY, setPnlFY] = useState(() => { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1 })
 
@@ -671,9 +679,27 @@ export default function Dashboard() {
     const months = pnlMonths.map(m => byMonth[m.key] || 0)
     return { name: g.name, isOwn: g.isOwn, months, total: months.reduce((a,b) => a + b, 0), any: months.some(v => v !== 0) }
   })
-  const monthlyTotals = pnlMonths.map((_, i) => monthlyRows.reduce((s, r) => s + r.months[i], 0))
+  // Saved order first (rows not in it keep their natural order after), then hidden ones filtered out
+  const pnlSort = (rows, keyOf) => {
+    const pos = k => { const i = pnlLayout.order.indexOf(k); return i < 0 ? Infinity : i }
+    return rows.map((r, i) => ({ r, i })).sort((a, b) => (pos(keyOf(a.r)) - pos(keyOf(b.r))) || (a.i - b.i)).map(x => x.r)
+  }
+  const isPnlHidden = k => pnlLayout.hidden.includes(k)
+  const accountRowsSorted = pnlSort(monthlyRows, r => `a:${r.name}`)
+  const visibleAccountRows = accountRowsSorted.filter(r => !isPnlHidden(`a:${r.name}`))
+  // TOTAL adds up the accounts that are shown
+  const monthlyTotals = pnlMonths.map((_, i) => visibleAccountRows.reduce((s, r) => s + r.months[i], 0))
+  // Move a row one place up/down among the rows currently on screen in its section
+  const movePnlRow = (keys, key, dir) => {
+    const i = keys.indexOf(key), j = i + dir
+    if (i < 0 || j < 0 || j >= keys.length) return
+    const swapped = [...keys]; [swapped[i], swapped[j]] = [swapped[j], swapped[i]]
+    const rest = pnlLayout.order.filter(k => !swapped.includes(k))
+    savePnlLayout({ ...pnlLayout, order: [...swapped, ...rest] })
+  }
+  const togglePnlHidden = key => savePnlLayout({ ...pnlLayout, hidden: isPnlHidden(key) ? pnlLayout.hidden.filter(k => k !== key) : [...pnlLayout.hidden, key] })
   // Group rows = sum of their member accounts' rows (members that no longer exist are ignored)
-  const groupRows = pnlGroups.map(g => {
+  const groupRows = pnlSort(pnlGroups, g => `g:${g.id}`).map(g => {
     const members = monthlyRows.filter(r => g.members.includes(r.name))
     const months = pnlMonths.map((_, i) => members.reduce((s, r) => s + r.months[i], 0))
     return { ...g, count: members.length, months, total: months.reduce((a,b) => a + b, 0) }
@@ -1179,6 +1205,22 @@ export default function Dashboard() {
               const cell = v => v === 0 ? <span style={{ color:'var(--muted)' }}>—</span>
                 : <span style={{ color: v > 0 ? 'var(--bull)' : 'var(--bear)', fontWeight:600 }}>{v > 0 ? '+' : '−'}{toINR(Math.abs(v))}</span>
               const td = { padding:'7px 8px', textAlign:'right', fontFamily:'DM Mono, monospace', fontSize:'11px', whiteSpace:'nowrap' }
+              const shownGroups = groupRows.filter(g => showHiddenPnl || !isPnlHidden(`g:${g.id}`))
+              const shownAccounts = accountRowsSorted.filter(r => showHiddenPnl || !isPnlHidden(`a:${r.name}`))
+              const hiddenCount = pnlLayout.hidden.filter(k => groupRows.some(g => `g:${g.id}` === k) || monthlyRows.some(r => `a:${r.name}` === k)).length
+              const ctl = { background:'none', border:'1px solid var(--border)', borderRadius:'3px', color:'var(--muted)', cursor:'pointer', fontSize:'9px', lineHeight:'14px', padding:'0 4px', marginLeft:'3px' }
+              const RowControls = ({ k, keys }) => {
+                const i = keys.indexOf(k)
+                return (
+                  <span style={{ marginLeft:'6px', whiteSpace:'nowrap' }}>
+                    <button title="Move up" disabled={i <= 0} onClick={() => movePnlRow(keys, k, -1)} style={{ ...ctl, opacity: i <= 0 ? 0.3 : 1 }}>▲</button>
+                    <button title="Move down" disabled={i < 0 || i >= keys.length - 1} onClick={() => movePnlRow(keys, k, 1)} style={{ ...ctl, opacity: i < 0 || i >= keys.length - 1 ? 0.3 : 1 }}>▼</button>
+                    <button title={isPnlHidden(k) ? 'Show this row' : 'Hide this row'} onClick={() => togglePnlHidden(k)} style={{ ...ctl, color: isPnlHidden(k) ? 'var(--accent)' : 'var(--muted)' }}>{isPnlHidden(k) ? 'Show' : 'Hide'}</button>
+                  </span>
+                )
+              }
+              const groupKeys = shownGroups.map(g => `g:${g.id}`)
+              const accountKeys = shownAccounts.map(r => `a:${r.name}`)
               return (
                 <div style={{ background:'var(--surface)', border:'1px solid var(--border)', borderRadius:'8px', padding:'20px', marginBottom:'20px' }}>
                   <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'12px', flexWrap:'wrap', gap:'8px' }}>
@@ -1187,6 +1229,12 @@ export default function Dashboard() {
                       <div style={{ fontSize:'10px', color:'var(--muted)', fontFamily:'DM Mono, monospace', marginTop:'2px' }}>Realised P&L (Rs.) booked in the month of each sell — same accounts and formula as Account Breakdown</div>
                     </div>
                     <div style={{ display:'flex', gap:'8px', alignItems:'center' }}>
+                    {hiddenCount > 0 && (
+                      <button onClick={() => setShowHiddenPnl(v => !v)}
+                        style={{ padding:'5px 10px', background: showHiddenPnl ? 'var(--accent-dim)' : 'none', border:'1px solid var(--border)', borderRadius:'6px', color:'var(--muted)', fontSize:'11px', fontFamily:'DM Mono, monospace', cursor:'pointer' }}>
+                        {showHiddenPnl ? 'Hide hidden rows' : `Show hidden (${hiddenCount})`}
+                      </button>
+                    )}
                     <button onClick={() => setGroupModal({ name:'', members:[] })}
                       style={{ padding:'5px 12px', background:'var(--accent)', border:'none', borderRadius:'6px', color:'#fff', fontSize:'11px', fontFamily:'DM Mono, monospace', fontWeight:700, cursor:'pointer' }}>+ Group</button>
                     <select value={pnlFY} onChange={e => setPnlFY(Number(e.target.value))}
@@ -1205,8 +1253,8 @@ export default function Dashboard() {
                         </tr>
                       </thead>
                       <tbody>
-                        {groupRows.map(g => (
-                          <tr key={g.id} style={{ background:'var(--accent-dim)' }}>
+                        {shownGroups.map(g => (
+                          <tr key={g.id} style={{ background:'var(--accent-dim)', opacity: isPnlHidden(`g:${g.id}`) ? 0.45 : 1 }}>
                             <td style={{ padding:'7px 10px', fontFamily:'DM Mono, monospace', fontWeight:700, fontSize:'11px', whiteSpace:'nowrap', color:'var(--accent)' }}
                               title={g.members.join(', ')}>
                               ▣ {g.name} <span style={{ fontSize:'9px', fontWeight:400, color:'var(--muted)' }}>({g.count})</span>
@@ -1214,17 +1262,19 @@ export default function Dashboard() {
                                 style={{ marginLeft:'6px', background:'none', border:'none', color:'var(--muted)', cursor:'pointer', fontSize:'11px', padding:0 }}>✎</button>
                               <button title="Delete group" onClick={() => { if (window.confirm(`Delete group "${g.name}"? Accounts are not affected.`)) savePnlGroups(pnlGroups.filter(x => x.id !== g.id)) }}
                                 style={{ marginLeft:'4px', background:'none', border:'none', color:'var(--bear)', cursor:'pointer', fontSize:'12px', padding:0 }}>×</button>
+                              <RowControls k={`g:${g.id}`} keys={groupKeys} />
                             </td>
                             {g.months.map((v, i) => <td key={i} style={{ ...td, fontWeight:700 }}>{cell(v)}</td>)}
                             <td style={{ ...td, fontWeight:700 }}>{cell(g.total)}</td>
                           </tr>
                         ))}
-                        {groupRows.length > 0 && <tr><td colSpan={pnlMonths.length + 2} style={{ padding:0, borderBottom:'2px solid var(--accent)' }} /></tr>}
-                        {monthlyRows.map(r => (
-                          <tr key={r.name} style={{ opacity: r.any ? 1 : 0.55 }}>
+                        {shownGroups.length > 0 && <tr><td colSpan={pnlMonths.length + 2} style={{ padding:0, borderBottom:'2px solid var(--accent)' }} /></tr>}
+                        {shownAccounts.map(r => (
+                          <tr key={r.name} style={{ opacity: isPnlHidden(`a:${r.name}`) ? 0.45 : r.any ? 1 : 0.55 }}>
                             <td style={{ padding:'7px 10px', fontFamily:'DM Mono, monospace', fontWeight:700, fontSize:'11px', whiteSpace:'nowrap' }}>
                               {r.name}
                               {r.isOwn && <span style={{ marginLeft:'6px', fontSize:'8px', background:'var(--accent-dim)', color:'var(--accent)', padding:'1px 5px', borderRadius:'3px', fontWeight:600 }}>MINE</span>}
+                              <RowControls k={`a:${r.name}`} keys={accountKeys} />
                             </td>
                             {r.months.map((v, i) => <td key={i} style={td}>{cell(v)}</td>)}
                             <td style={{ ...td, fontWeight:700 }}>{cell(r.total)}</td>
