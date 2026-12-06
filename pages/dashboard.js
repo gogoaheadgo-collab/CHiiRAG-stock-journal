@@ -27,23 +27,22 @@ function PnLCalendar({ trades, allExecs, resultAnnouncements = [] }) {
   const [selectedCalDay, setSelectedCalDay] = useState(null)
   const days = eachDayOfInterval({ start: startOfMonth(month), end: endOfMonth(month) })
   const startDow = startOfMonth(month).getDay()
+  // Realised P&L is booked on each exit's date: every sell (partial or full) counts on its own sell date,
+  // (sell price − entry price) × qty. A trade closed without any sell recorded counts on its exit date.
   const dailyPnL = {}
-  // P&L by individual execution date (each partial/full exit on its own date)
-  ;(allExecs || []).forEach(exec => {
-    const trade = trades.find(t => t.id === exec.trade_id)
-    if (!trade) return
-    const execDate = (exec.date || exec.created_at || '').split('T')[0]
-    if (!execDate) return
-    const pnl = (Number(exec.price) - Number(trade.entry_price)) * Number(exec.quantity)
-    dailyPnL[execDate] = (dailyPnL[execDate] || 0) + pnl
+  const tradeById = {}
+  trades.forEach(t => { tradeById[t.id] = t })
+  const execsByTrade = {}
+  ;(allExecs || []).forEach(e => { if (tradeById[e.trade_id]) (execsByTrade[e.trade_id] ||= []).push(e) })
+  const sellDate = e => String(e.date || e.created_at || '').split('T')[0]
+  Object.values(execsByTrade).flat().forEach(e => {
+    const d = sellDate(e); if (!d) return
+    dailyPnL[d] = (dailyPnL[d] || 0) + (Number(e.price) - Number(tradeById[e.trade_id].entry_price)) * Number(e.quantity)
   })
-  // Also include trades closed directly without any executions
   trades.forEach(trade => {
-    if (trade.status !== 'CLOSED' || !trade.exit_date || !trade.exit_price) return
-    if ((allExecs || []).some(e => e.trade_id === trade.id)) return
-    const closeDate = trade.exit_date.split('T')[0]
-    const pnl = (Number(trade.exit_price) - Number(trade.entry_price)) * Number(trade.quantity)
-    dailyPnL[closeDate] = (dailyPnL[closeDate] || 0) + pnl
+    if (trade.status !== 'CLOSED' || !trade.exit_date || !trade.exit_price || execsByTrade[trade.id]) return
+    const d = String(trade.exit_date).split('T')[0]
+    dailyPnL[d] = (dailyPnL[d] || 0) + (Number(trade.exit_price) - Number(trade.entry_price)) * Number(trade.quantity)
   })
   const toINRd = n => Number(n||0).toLocaleString('en-IN', { minimumFractionDigits:2, maximumFractionDigits:2 })
 
@@ -55,11 +54,10 @@ function PnLCalendar({ trades, allExecs, resultAnnouncements = [] }) {
   })
 
   // Executions on the selected day + directly-closed trades (no executions)
-  const dayExecs = selectedCalDay
-    ? (allExecs || []).filter(e => (e.date || e.created_at || '').split('T')[0] === selectedCalDay)
-    : []
+  // Sells (partial or full) on the selected day + trades closed that day without any sells recorded
+  const dayExecs = selectedCalDay ? Object.values(execsByTrade).flat().filter(e => sellDate(e) === selectedCalDay) : []
   const dayDirectTrades = selectedCalDay
-    ? trades.filter(t => t.status==='CLOSED' && t.exit_date?.split('T')[0] === selectedCalDay && !(allExecs || []).some(e => e.trade_id === t.id))
+    ? trades.filter(t => t.status === 'CLOSED' && t.exit_price && !execsByTrade[t.id] && String(t.exit_date || '').split('T')[0] === selectedCalDay)
     : []
 
   return (
@@ -535,12 +533,6 @@ export default function Dashboard() {
   const totalRealised = calcRealised(rangedTrades, allExecs)
   const totalUnrealised = calcUnrealised(openTrades, allExecs)
   const totalMTF = calcMTF(rangedTrades)
-  const filteredTradesForRange = tradesWithRealised.filter(t => t.status === 'CLOSED' ? inExitRange(t) : inEntryRange(t))
-  const filteredExecsForRange = allExecs.filter(e => {
-    if (!rangeStart) return true
-    const d = (e.date || e.created_at || '').split('T')[0]
-    return d && d >= rangeStart && d <= rangeEnd
-  })
   const wins = closedTrades.filter(t => {
     const r = allExecs.filter(e=>e.trade_id===t.id).reduce((s,e)=>s+(Number(e.price)-Number(t.entry_price))*Number(e.quantity),0)
     return r > 0
@@ -657,7 +649,7 @@ export default function Dashboard() {
   const bd = useTableFilter(breakdownRows, bdColumns)
 
   // ── Monthly realised P&L per account — same account grouping and formula as Account Breakdown:
-  //    Σ (sell price − entry price) × sell qty, booked in the month of the sell date ──
+  //    Σ (sell price − entry price) × sell qty, each sell (partial or full) booked in the month of its sell date ──
   const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
   const fyOf = d => { const y = Number(d.slice(0,4)), m = Number(d.slice(5,7)); return m >= 4 ? y : y - 1 }
   const pnlFYs = [...new Set(subscriberBreakdown.flatMap(g => g.execs.map(e => String(e.date || '')).filter(d => /^\d{4}-\d{2}/.test(d)).map(fyOf)))]
@@ -670,16 +662,25 @@ export default function Dashboard() {
     return { key: `${y}-${String(mi + 1).padStart(2,'0')}`, label: `${MONTHS[mi]} ${String(y).slice(2)}` }
   }).filter(m => m.key <= curYM).reverse()
   const monthlyRows = subscriberBreakdown.map(g => {
-    const entryById = Object.fromEntries(g.trades.map(t => [t.id, Number(t.entry_price) || 0]))
+    // Same rule as the calendar: each sell (partial or full) in the month of its sell date;
+    // a trade closed without any sell recorded in the month of its exit date
+    const tradeById = Object.fromEntries(g.trades.map(t => [t.id, t]))
     const byMonth = {}
+    const withSells = new Set()
     g.execs.forEach(e => {
-      const ym = String(e.date || '').slice(0,7)
-      if (entryById[e.trade_id] === undefined) return
-      byMonth[ym] = (byMonth[ym] || 0) + (Number(e.price) - entryById[e.trade_id]) * Number(e.quantity)
+      const t = tradeById[e.trade_id]; if (!t) return
+      withSells.add(t.id)
+      const ym = String(e.date || e.created_at || '').slice(0,7)
+      byMonth[ym] = (byMonth[ym] || 0) + (Number(e.price) - Number(t.entry_price)) * Number(e.quantity)
+    })
+    g.trades.forEach(t => {
+      if (t.status !== 'CLOSED' || !t.exit_date || !t.exit_price || withSells.has(t.id)) return
+      const ym = String(t.exit_date).slice(0,7)
+      byMonth[ym] = (byMonth[ym] || 0) + (Number(t.exit_price) - Number(t.entry_price)) * Number(t.quantity)
     })
     // Whole rupees, so group rows and TOTAL add up exactly to the figures on screen
     const months = pnlMonths.map(m => Math.round(byMonth[m.key] || 0))
-    return { name: g.name, isOwn: g.isOwn, months, total: months.reduce((a,b) => a + b, 0), any: months.some(v => v !== 0) }
+    return { name: g.name, isOwn: g.isOwn, inCal: g.isFetched !== false, months, total: months.reduce((a,b) => a + b, 0), any: months.some(v => v !== 0) }
   })
   // Saved order first (rows not in it keep their natural order after), then hidden ones filtered out
   const pnlSort = (rows, keyOf) => {
@@ -688,8 +689,9 @@ export default function Dashboard() {
   }
   const isPnlHidden = k => pnlLayout.hidden.includes(k)
   const accountRowsSorted = pnlSort(monthlyRows, r => `a:${r.name}`)
-  // TOTAL = every account (hiding a row only hides it from view; groups are subtotals, never added again)
-  const monthlyTotals = pnlMonths.map((_, i) => monthlyRows.reduce((s, r) => s + r.months[i], 0))
+  // TOTAL = every account the calendar counts (own + mirrored), hidden or not, so it equals the calendar's month P&L.
+  // Subscribers who are not mirrored are listed but kept out of TOTAL (the calendar does not include them).
+  const monthlyTotals = pnlMonths.map((_, i) => monthlyRows.filter(r => r.inCal).reduce((s, r) => s + r.months[i], 0))
   // Drag-and-drop: put the dragged row where the target row is, among the rows on screen in its section
   const dropPnlRow = (keys, from, to) => {
     const i = keys.indexOf(from), j = keys.indexOf(to)
@@ -1173,7 +1175,7 @@ export default function Dashboard() {
 
             {/* CALENDAR + RECENT EXITS */}
             <div style={{ display:'grid', gridTemplateColumns:'1fr 320px', gap:'16px', marginBottom:'20px' }}>
-              <PnLCalendar trades={filteredTradesForRange} allExecs={filteredExecsForRange} resultAnnouncements={resultAnnouncements} />
+              <PnLCalendar trades={tradesWithRealised} allExecs={allExecs} resultAnnouncements={resultAnnouncements} />
               <div style={{ background:'var(--surface)', border:'1px solid var(--border)', borderRadius:'8px', padding:'20px' }}>
                 <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'13px', color:'var(--text)', marginBottom:'14px' }}>Recent Exits</div>
                 {closedTrades.length===0 ? (
@@ -1238,7 +1240,7 @@ export default function Dashboard() {
                   <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'12px', flexWrap:'wrap', gap:'8px' }}>
                     <div>
                       <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:700, fontSize:'13px', color:'var(--text)' }}>Monthly P&L by Account</div>
-                      <div style={{ fontSize:'10px', color:'var(--muted)', fontFamily:'DM Mono, monospace', marginTop:'2px' }}>Realised P&L (Rs.) booked in the month of each sell — same accounts and formula as Account Breakdown</div>
+                      <div style={{ fontSize:'10px', color:'var(--muted)', fontFamily:'DM Mono, monospace', marginTop:'2px' }}>Realised P&L (Rs.) of every sell incl. partial exits, booked in the month of the sell — same as the calendar</div>
                     </div>
                     <div style={{ display:'flex', gap:'8px', alignItems:'center' }}>
                     {hiddenCount > 0 && (
@@ -1286,6 +1288,7 @@ export default function Dashboard() {
                             <td style={{ padding:'7px 10px', fontFamily:'DM Mono, monospace', fontWeight:700, fontSize:'11px', whiteSpace:'nowrap', overflow:'visible', cursor:'grab' }}>
                               {grip}{r.name}
                               {r.isOwn && <span style={{ marginLeft:'6px', fontSize:'8px', background:'var(--accent-dim)', color:'var(--accent)', padding:'1px 5px', borderRadius:'3px', fontWeight:600 }}>MINE</span>}
+                              {!r.inCal && <span title="Not mirrored — not in the calendar or TOTAL" style={{ marginLeft:'6px', fontSize:'8px', background:'var(--bg)', color:'var(--muted)', border:'1px solid var(--border)', padding:'0 4px', borderRadius:'3px', fontWeight:600 }}>NOT IN TOTAL</span>}
                               <HideBtn k={`a:${r.name}`} />
                             </td>
                             {r.months.map((v, i) => <td key={i} style={td}>{cell(v)}</td>)}
