@@ -4,10 +4,9 @@ import {
   TouchableOpacity,
 } from 'react-native'
 import {
-  getTrades, getStockPrices, getAdminMirror,
+  getTrades, getExecutionsForTrades, getStockPrices, getAdminMirror,
   getSubscriberTrades, getSharedAccountTrades,
 } from '../../lib/api'
-import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../context/AuthContext'
 import { colors, font, spacing, radius } from '../../lib/theme'
 
@@ -270,59 +269,49 @@ export default function DashboardScreen() {
 
   const load = useCallback(async () => {
     try {
-      const tradesRaw = await getTrades()
-      const own: any[] = Array.isArray(tradesRaw) ? tradesRaw : []
-      setOwnTrades(own)
+      // Own trades → own sells, and the admin mirror / shared trades, are independent: fetch them at the same time
+      const ownPromise = (async () => {
+        const tradesRaw = await getTrades()
+        const own: any[] = Array.isArray(tradesRaw) ? tradesRaw : []
+        const ownExMap = own.length ? await getExecutionsForTrades(own.map(t => t.id)) : {}
+        return { own, ownExMap }
+      })()
 
-      const ownExMap: Record<string, any[]> = {}
-      own.forEach(t => { ownExMap[t.id] = [] })
-      if (own.length > 0) {
-        const { data: { session: s } } = await supabase.auth.getSession()
-        if (s) {
-          const ids = own.map(t => t.id)
-          const batchSize = 200
-          for (let i = 0; i < ids.length; i += batchSize) {
-            const { data: execs } = await supabase
-              .from('executions')
-              .select('*')
-              .in('trade_id', ids.slice(i, i + batchSize))
-              .eq('user_id', s.user.id)
-              .order('date', { ascending: true })
-            ;(execs || []).forEach((e: any) => {
-              if (ownExMap[e.trade_id]) ownExMap[e.trade_id].push(e)
-              else ownExMap[e.trade_id] = [e]
-            })
-          }
-        }
-      }
+      const otherPromise = isAdmin
+        ? (async () => {
+            const mirror = await getAdminMirror().catch(() => [])
+            const accounts: any[] = Array.isArray(mirror) ? mirror : []
+            const mMap: Record<string, { trades: any[]; execs: Record<string, any[]> }> = {}
+            await Promise.all(accounts.map(async (m: any) => {
+              try {
+                const d = await getSubscriberTrades(m.subscriber_id)
+                const trades: any[] = Array.isArray(d?.trades) ? d.trades : []
+                const execsList: any[] = Array.isArray(d?.executions) ? d.executions : []
+                const exMap: Record<string, any[]> = {}
+                trades.forEach(t => { exMap[t.id] = [] })
+                execsList.forEach((e: any) => {
+                  if (exMap[e.trade_id]) exMap[e.trade_id].push(e)
+                  else exMap[e.trade_id] = [e]
+                })
+                mMap[m.subscriber_id] = { trades, execs: exMap }
+              } catch { mMap[m.subscriber_id] = { trades: [], execs: {} } }
+            }))
+            return { accounts, mMap }
+          })()
+        : getSharedAccountTrades().catch(() => ({ trades: [], executions: [] }))
+
+      const { own, ownExMap } = await ownPromise
+      setOwnTrades(own)
       setOwnExecsMap(ownExMap)
 
       if (isAdmin) {
-        const mirror = await getAdminMirror().catch(() => [])
-        const accounts: any[] = Array.isArray(mirror) ? mirror : []
+        const { accounts, mMap } = await (otherPromise as Promise<any>)
         setMirroredAccounts(accounts)
-
-        const mMap: Record<string, { trades: any[]; execs: Record<string, any[]> }> = {}
-        await Promise.all(accounts.map(async (m: any) => {
-          try {
-            const d = await getSubscriberTrades(m.subscriber_id)
-            const trades: any[] = Array.isArray(d?.trades) ? d.trades : []
-            const execsList: any[] = Array.isArray(d?.executions) ? d.executions : []
-            const exMap: Record<string, any[]> = {}
-            trades.forEach(t => { exMap[t.id] = [] })
-            execsList.forEach((e: any) => {
-              if (exMap[e.trade_id]) exMap[e.trade_id].push(e)
-              else exMap[e.trade_id] = [e]
-            })
-            mMap[m.subscriber_id] = { trades, execs: exMap }
-          } catch { mMap[m.subscriber_id] = { trades: [], execs: {} } }
-        }))
         setMirroredMap(mMap)
-
-        const allForPrices = [...own, ...Object.values(mMap).flatMap(v => v.trades)]
+        const allForPrices = [...own, ...Object.values(mMap).flatMap((v: any) => v.trades)]
         if (!pricesLoaded.current) { fetchPrices(allForPrices); pricesLoaded.current = true }
       } else {
-        const shared = await getSharedAccountTrades().catch(() => ({ trades: [], executions: [] }))
+        const shared: any = await otherPromise
         const sharedList: any[] = Array.isArray(shared?.trades) ? shared.trades : []
         const sharedExsList: any[] = Array.isArray(shared?.executions) ? shared.executions : []
         const sExMap: Record<string, any[]> = {}
@@ -333,7 +322,6 @@ export default function DashboardScreen() {
         })
         setSharedTrades(sharedList)
         setSharedExecsMap(sExMap)
-
         const allForPrices = [...own, ...sharedList]
         if (!pricesLoaded.current) { fetchPrices(allForPrices); pricesLoaded.current = true }
       }
