@@ -314,6 +314,7 @@ export default function Dashboard() {
     try { return { ...empty, ...JSON.parse(localStorage.getItem('dashboard_pnl_layout') || '{}') } } catch { return empty }
   })
   const [showHiddenPnl, setShowHiddenPnl] = useState(false)
+  const [pnlDrag, setPnlDrag] = useState(null)   // { key, over } while a row is being dragged
   const savePnlLayout = next => { setPnlLayout(next); try { localStorage.setItem('dashboard_pnl_layout', JSON.stringify(next)) } catch {} }
   // Monthly P&L table: FY start year (Apr–Mar)
   const [pnlFY, setPnlFY] = useState(() => { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1 })
@@ -689,13 +690,13 @@ export default function Dashboard() {
   const visibleAccountRows = accountRowsSorted.filter(r => !isPnlHidden(`a:${r.name}`))
   // TOTAL adds up the accounts that are shown
   const monthlyTotals = pnlMonths.map((_, i) => visibleAccountRows.reduce((s, r) => s + r.months[i], 0))
-  // Move a row one place up/down among the rows currently on screen in its section
-  const movePnlRow = (keys, key, dir) => {
-    const i = keys.indexOf(key), j = i + dir
-    if (i < 0 || j < 0 || j >= keys.length) return
-    const swapped = [...keys]; [swapped[i], swapped[j]] = [swapped[j], swapped[i]]
-    const rest = pnlLayout.order.filter(k => !swapped.includes(k))
-    savePnlLayout({ ...pnlLayout, order: [...swapped, ...rest] })
+  // Drag-and-drop: put the dragged row where the target row is, among the rows on screen in its section
+  const dropPnlRow = (keys, from, to) => {
+    const i = keys.indexOf(from), j = keys.indexOf(to)
+    if (i < 0 || j < 0 || i === j) return
+    const next = [...keys]; next.splice(i, 1); next.splice(j, 0, from)
+    const rest = pnlLayout.order.filter(k => !next.includes(k))
+    savePnlLayout({ ...pnlLayout, order: [...next, ...rest] })
   }
   const togglePnlHidden = key => savePnlLayout({ ...pnlLayout, hidden: isPnlHidden(key) ? pnlLayout.hidden.filter(k => k !== key) : [...pnlLayout.hidden, key] })
   // Group rows = sum of their member accounts' rows (members that no longer exist are ignored)
@@ -1208,17 +1209,28 @@ export default function Dashboard() {
               const shownGroups = groupRows.filter(g => showHiddenPnl || !isPnlHidden(`g:${g.id}`))
               const shownAccounts = accountRowsSorted.filter(r => showHiddenPnl || !isPnlHidden(`a:${r.name}`))
               const hiddenCount = pnlLayout.hidden.filter(k => groupRows.some(g => `g:${g.id}` === k) || monthlyRows.some(r => `a:${r.name}` === k)).length
-              const ctl = { background:'none', border:'1px solid var(--border)', borderRadius:'3px', color:'var(--muted)', cursor:'pointer', fontSize:'9px', lineHeight:'14px', padding:'0 4px', marginLeft:'3px' }
-              const RowControls = ({ k, keys }) => {
-                const i = keys.indexOf(k)
-                return (
-                  <span style={{ marginLeft:'6px', whiteSpace:'nowrap' }}>
-                    <button title="Move up" disabled={i <= 0} onClick={() => movePnlRow(keys, k, -1)} style={{ ...ctl, opacity: i <= 0 ? 0.3 : 1 }}>▲</button>
-                    <button title="Move down" disabled={i < 0 || i >= keys.length - 1} onClick={() => movePnlRow(keys, k, 1)} style={{ ...ctl, opacity: i < 0 || i >= keys.length - 1 ? 0.3 : 1 }}>▼</button>
-                    <button title={isPnlHidden(k) ? 'Show this row' : 'Hide this row'} onClick={() => togglePnlHidden(k)} style={{ ...ctl, color: isPnlHidden(k) ? 'var(--accent)' : 'var(--muted)' }}>{isPnlHidden(k) ? 'Show' : 'Hide'}</button>
-                  </span>
-                )
+              const ctl = { background:'none', border:'1px solid var(--border)', borderRadius:'3px', color:'var(--muted)', cursor:'pointer', fontSize:'9px', lineHeight:'14px', padding:'0 5px', marginLeft:'6px' }
+              const HideBtn = ({ k }) => (
+                <button title={isPnlHidden(k) ? 'Show this row' : 'Hide this row'} onClick={() => togglePnlHidden(k)} style={{ ...ctl, color: isPnlHidden(k) ? 'var(--accent)' : 'var(--muted)' }}>{isPnlHidden(k) ? 'Show' : 'Hide'}</button>
+              )
+              // Rows can only be dropped among rows of the same section (groups with groups, accounts with accounts)
+              const dragProps = (k, keys) => ({
+                draggable: true,
+                onDragStart: e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', k); setPnlDrag({ key: k, over: null }) },
+                onDragOver: e => { if (pnlDrag && keys.includes(pnlDrag.key)) { e.preventDefault(); if (pnlDrag.over !== k) setPnlDrag(d => ({ ...d, over: k })) } },
+                onDrop: e => { e.preventDefault(); if (pnlDrag && keys.includes(pnlDrag.key)) dropPnlRow(keys, pnlDrag.key, k); setPnlDrag(null) },
+                onDragEnd: () => setPnlDrag(null),
+              })
+              const dragStyle = (k, keys) => {
+                if (!pnlDrag) return {}
+                if (pnlDrag.key === k) return { opacity: 0.35 }
+                if (pnlDrag.over === k) {
+                  const below = keys.indexOf(pnlDrag.key) < keys.indexOf(k)
+                  return { boxShadow: below ? 'inset 0 -2px 0 var(--accent)' : 'inset 0 2px 0 var(--accent)' }
+                }
+                return {}
               }
+              const grip = <span title="Drag to reorder" style={{ cursor:'grab', color:'var(--muted)', marginRight:'6px', userSelect:'none' }}>⋮⋮</span>
               const groupKeys = shownGroups.map(g => `g:${g.id}`)
               const accountKeys = shownAccounts.map(r => `a:${r.name}`)
               return (
@@ -1244,25 +1256,25 @@ export default function Dashboard() {
                     </div>
                   </div>
                   <div style={{ overflowX:'auto' }}>
-                    <table className="data-table" style={{ minWidth:'900px' }}>
+                    <table className="data-table" style={{ minWidth:'1100px' }}>
                       <thead>
                         <tr>
-                          <th style={{ textAlign:'left' }}>Account</th>
+                          <th style={{ textAlign:'left', width:'230px' }}>Account</th>
                           {pnlMonths.map(m => <th key={m.key} className="r">{m.label}</th>)}
                           <th className="r">Total</th>
                         </tr>
                       </thead>
                       <tbody>
                         {shownGroups.map(g => (
-                          <tr key={g.id} style={{ background:'var(--accent-dim)', opacity: isPnlHidden(`g:${g.id}`) ? 0.45 : 1 }}>
-                            <td style={{ padding:'7px 10px', fontFamily:'DM Mono, monospace', fontWeight:700, fontSize:'11px', whiteSpace:'nowrap', color:'var(--accent)' }}
+                          <tr key={g.id} {...dragProps(`g:${g.id}`, groupKeys)} style={{ background:'var(--accent-dim)', opacity: isPnlHidden(`g:${g.id}`) ? 0.45 : 1, ...dragStyle(`g:${g.id}`, groupKeys) }}>
+                            <td style={{ padding:'7px 10px', fontFamily:'DM Mono, monospace', fontWeight:700, fontSize:'11px', whiteSpace:'nowrap', color:'var(--accent)', overflow:'visible', cursor:'grab' }}
                               title={g.members.join(', ')}>
-                              ▣ {g.name} <span style={{ fontSize:'9px', fontWeight:400, color:'var(--muted)' }}>({g.count})</span>
+                              {grip}▣ {g.name} <span style={{ fontSize:'9px', fontWeight:400, color:'var(--muted)' }}>({g.count})</span>
                               <button title="Edit group" onClick={() => setGroupModal({ id:g.id, name:g.name, members:[...g.members] })}
                                 style={{ marginLeft:'6px', background:'none', border:'none', color:'var(--muted)', cursor:'pointer', fontSize:'11px', padding:0 }}>✎</button>
                               <button title="Delete group" onClick={() => { if (window.confirm(`Delete group "${g.name}"? Accounts are not affected.`)) savePnlGroups(pnlGroups.filter(x => x.id !== g.id)) }}
                                 style={{ marginLeft:'4px', background:'none', border:'none', color:'var(--bear)', cursor:'pointer', fontSize:'12px', padding:0 }}>×</button>
-                              <RowControls k={`g:${g.id}`} keys={groupKeys} />
+                              <HideBtn k={`g:${g.id}`} />
                             </td>
                             {g.months.map((v, i) => <td key={i} style={{ ...td, fontWeight:700 }}>{cell(v)}</td>)}
                             <td style={{ ...td, fontWeight:700 }}>{cell(g.total)}</td>
@@ -1270,11 +1282,11 @@ export default function Dashboard() {
                         ))}
                         {shownGroups.length > 0 && <tr><td colSpan={pnlMonths.length + 2} style={{ padding:0, borderBottom:'2px solid var(--accent)' }} /></tr>}
                         {shownAccounts.map(r => (
-                          <tr key={r.name} style={{ opacity: isPnlHidden(`a:${r.name}`) ? 0.45 : r.any ? 1 : 0.55 }}>
-                            <td style={{ padding:'7px 10px', fontFamily:'DM Mono, monospace', fontWeight:700, fontSize:'11px', whiteSpace:'nowrap' }}>
-                              {r.name}
+                          <tr key={r.name} {...dragProps(`a:${r.name}`, accountKeys)} style={{ opacity: isPnlHidden(`a:${r.name}`) ? 0.45 : r.any ? 1 : 0.55, ...dragStyle(`a:${r.name}`, accountKeys) }}>
+                            <td style={{ padding:'7px 10px', fontFamily:'DM Mono, monospace', fontWeight:700, fontSize:'11px', whiteSpace:'nowrap', overflow:'visible', cursor:'grab' }}>
+                              {grip}{r.name}
                               {r.isOwn && <span style={{ marginLeft:'6px', fontSize:'8px', background:'var(--accent-dim)', color:'var(--accent)', padding:'1px 5px', borderRadius:'3px', fontWeight:600 }}>MINE</span>}
-                              <RowControls k={`a:${r.name}`} keys={accountKeys} />
+                              <HideBtn k={`a:${r.name}`} />
                             </td>
                             {r.months.map((v, i) => <td key={i} style={td}>{cell(v)}</td>)}
                             <td style={{ ...td, fontWeight:700 }}>{cell(r.total)}</td>
