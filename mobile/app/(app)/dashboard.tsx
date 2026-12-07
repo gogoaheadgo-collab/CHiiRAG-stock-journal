@@ -8,6 +8,7 @@ import {
   getSubscriberTrades, getSharedAccountTrades,
 } from '../../lib/api'
 import { useAuth } from '../../context/AuthContext'
+import { readSnap, writeSnap } from '../../lib/snapshot'
 import { colors, font, spacing, radius } from '../../lib/theme'
 
 const fmt0  = (n: number) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })
@@ -267,6 +268,23 @@ export default function DashboardScreen() {
     getStockPrices(tickers as string[]).then(px => setLivePrices(prev => ({ ...prev, ...px })))
   }, [])
 
+  const uid = session?.user?.id
+  const snapKey = uid ? `dash_${uid}_${isAdmin ? 'a' : 'u'}` : ''
+
+  const fresh = useRef(false)
+  // Put a full data set on screen (from the saved copy or from the server)
+  const apply = useCallback((d: any) => {
+    setOwnTrades(d.own || [])
+    setOwnExecsMap(d.ownExMap || {})
+    if (isAdmin) {
+      setMirroredAccounts(d.accounts || [])
+      setMirroredMap(d.mMap || {})
+    } else {
+      setSharedTrades(d.sharedList || [])
+      setSharedExecsMap(d.sExMap || {})
+    }
+  }, [isAdmin])
+
   const load = useCallback(async () => {
     try {
       // Own trades → own sells, and the admin mirror / shared trades, are independent: fetch them at the same time
@@ -277,7 +295,7 @@ export default function DashboardScreen() {
         return { own, ownExMap }
       })()
 
-      const otherPromise = isAdmin
+      const otherPromise: Promise<any> = isAdmin
         ? (async () => {
             const mirror = await getAdminMirror().catch(() => [])
             const accounts: any[] = Array.isArray(mirror) ? mirror : []
@@ -298,36 +316,46 @@ export default function DashboardScreen() {
             }))
             return { accounts, mMap }
           })()
-        : getSharedAccountTrades().catch(() => ({ trades: [], executions: [] }))
+        : (async () => {
+            const shared: any = await getSharedAccountTrades().catch(() => ({ trades: [], executions: [] }))
+            const sharedList: any[] = Array.isArray(shared?.trades) ? shared.trades : []
+            const sharedExsList: any[] = Array.isArray(shared?.executions) ? shared.executions : []
+            const sExMap: Record<string, any[]> = {}
+            sharedList.forEach(t => { sExMap[t.id] = [] })
+            sharedExsList.forEach((e: any) => {
+              if (sExMap[e.trade_id]) sExMap[e.trade_id].push(e)
+              else sExMap[e.trade_id] = [e]
+            })
+            return { sharedList, sExMap }
+          })()
 
-      const { own, ownExMap } = await ownPromise
-      setOwnTrades(own)
-      setOwnExecsMap(ownExMap)
+      const [ownData, other] = await Promise.all([ownPromise, otherPromise])
+      const data = { ...ownData, ...other }
+      fresh.current = true
+      apply(data)
+      if (snapKey) writeSnap(snapKey, data)
 
-      if (isAdmin) {
-        const { accounts, mMap } = await (otherPromise as Promise<any>)
-        setMirroredAccounts(accounts)
-        setMirroredMap(mMap)
-        const allForPrices = [...own, ...Object.values(mMap).flatMap((v: any) => v.trades)]
-        if (!pricesLoaded.current) { fetchPrices(allForPrices); pricesLoaded.current = true }
-      } else {
-        const shared: any = await otherPromise
-        const sharedList: any[] = Array.isArray(shared?.trades) ? shared.trades : []
-        const sharedExsList: any[] = Array.isArray(shared?.executions) ? shared.executions : []
-        const sExMap: Record<string, any[]> = {}
-        sharedList.forEach(t => { sExMap[t.id] = [] })
-        sharedExsList.forEach((e: any) => {
-          if (sExMap[e.trade_id]) sExMap[e.trade_id].push(e)
-          else sExMap[e.trade_id] = [e]
-        })
-        setSharedTrades(sharedList)
-        setSharedExecsMap(sExMap)
-        const allForPrices = [...own, ...sharedList]
-        if (!pricesLoaded.current) { fetchPrices(allForPrices); pricesLoaded.current = true }
-      }
+      const allForPrices = isAdmin
+        ? [...data.own, ...Object.values(data.mMap || {}).flatMap((v: any) => v.trades)]
+        : [...data.own, ...(data.sharedList || [])]
+      if (!pricesLoaded.current) { fetchPrices(allForPrices); pricesLoaded.current = true }
     } catch { /* empty */ }
     finally { setLoading(false); setRefreshing(false) }
-  }, [isAdmin, fetchPrices])
+  }, [isAdmin, fetchPrices, apply, snapKey])
+
+  // Show the saved copy at once, then refresh from the server in the background
+  useEffect(() => {
+    if (!snapKey) return
+    let alive = true
+    readSnap(snapKey).then(d => {
+      if (!alive || !d || fresh.current) return   // server data already on screen
+      apply(d)
+      setLoading(false)
+      const all = isAdmin ? [...(d.own || []), ...Object.values(d.mMap || {}).flatMap((v: any) => v.trades)] : [...(d.own || []), ...(d.sharedList || [])]
+      fetchPrices(all)
+    })
+    return () => { alive = false }
+  }, [snapKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load() }, [load])
 
