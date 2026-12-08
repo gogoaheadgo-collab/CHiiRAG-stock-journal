@@ -538,3 +538,7 @@ body {
   .sidebar-mobile-bar { display: flex !important; }
   .sidebar-offset     { margin-left: 0 !important; padding-top: 60px !important; }
 }
+
+/* Wide tables whose sideways scrollbar is drawn above the table (TopScrollX) */
+.hide-x-scroll { scrollbar-width: none; }
+.hide-x-scroll::-webkit-scrollbar { display: none; }

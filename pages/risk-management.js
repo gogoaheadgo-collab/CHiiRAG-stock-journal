@@ -197,6 +197,137 @@ function PortfolioModal({ initial, options, onClose, onSave }) {
   )
 }
 
+// Wrapper for wide tables: the sideways scrollbar sits above the table instead of below it
+function TopScrollX({ style, children }) {
+  const top = useRef(null), body = useRef(null), sizer = useRef(null)
+  const [needed, setNeeded] = useState(false)
+  useEffect(() => {
+    const b = body.current
+    if (!b) return
+    const fit = () => {
+      if (sizer.current) sizer.current.style.width = `${b.scrollWidth}px`
+      setNeeded(b.scrollWidth > b.clientWidth + 1)
+    }
+    fit()
+    const ro = new ResizeObserver(fit)
+    ro.observe(b)
+    if (b.firstElementChild) ro.observe(b.firstElementChild)
+    return () => ro.disconnect()
+  }, [])
+  const sync = (from, to) => () => { if (from.current && to.current && to.current.scrollLeft !== from.current.scrollLeft) to.current.scrollLeft = from.current.scrollLeft }
+  return (
+    <div style={style}>
+      <div ref={top} onScroll={sync(top, body)} style={{ overflowX:'auto', overflowY:'hidden', height: needed ? '12px' : 0 }}>
+        <div ref={sizer} style={{ height:'1px' }} />
+      </div>
+      <div ref={body} onScroll={sync(body, top)} className="hide-x-scroll" style={{ overflowX:'auto' }}>{children}</div>
+    </div>
+  )
+}
+
+// One table for the whole page: a row per ticker, a column pair (Position Size, Gross P/L) per portfolio
+function PortfolioTickerTable({ portfolios, portfolioData }) {
+  const [filter, setFilter] = useState('Open')
+  const { lines, totals } = useMemo(() => {
+    const map = {}
+    const totals = {}
+    portfolios.forEach(p => {
+      const size = Number(p.portfolio_size) > 0 ? Number(p.portfolio_size) : null
+      const t = totals[p.id] = { open: 0, gross: null, size }
+      ;(portfolioData[p.id]?.rows || []).forEach(r => {
+        const x = map[r.symbol] || (map[r.symbol] = { symbol: r.symbol, anyOpen: false, cells: {} })
+        if (r.status === 'Open') x.anyOpen = true
+        const c = x.cells[p.id] || (x.cells[p.id] = { open: 0, gross: null, size })
+        const legs = r.legs.filter(l => !l.excluded)
+        const open = legs.reduce((s2,l) => s2 + (l.openValue || 0), 0)
+        const priced = legs.filter(l => l.sellValue !== null && l.sellValue !== undefined)
+        c.open += open; t.open += open
+        if (priced.length) {
+          const g = priced.reduce((s2,l) => s2 + l.sellValue - l.netBuy, 0)
+          c.gross = (c.gross || 0) + g; t.gross = (t.gross || 0) + g
+        }
+      })
+    })
+    const lines = Object.values(map).sort((a,b) => (b.anyOpen - a.anyOpen) || a.symbol.localeCompare(b.symbol))
+    return { lines, totals }
+  }, [portfolios, portfolioData])
+  const shown = lines.filter(x => filter === 'All' || (filter === 'Open' ? x.anyOpen : !x.anyOpen))
+  // Totals follow the filter
+  const tot = {}
+  portfolios.forEach(p => {
+    const cs = shown.map(x => x.cells[p.id]).filter(Boolean)
+    tot[p.id] = { open: cs.reduce((s2,c) => s2 + c.open, 0), gross: cs.some(c => c.gross !== null) ? cs.reduce((s2,c) => s2 + (c.gross || 0), 0) : null, size: totals[p.id]?.size }
+  })
+  if (!portfolios.length || !lines.length) return null
+  const PS = (open, size) => !open ? <Dash /> : size ? <span title={`₹${toINRd(open)} at buy price`}>{pct(open / size)}</span> : <span title="Set Portfolio Size to see %">₹{toINRd(open)}</span>
+  const GP = g => g === null || g === undefined ? <Dash /> : <Signed v={g}>{g >= 0 ? '+' : '−'}₹{toINRd(Math.abs(g))}</Signed>
+  const td = { whiteSpace:'nowrap', fontFamily:mono, fontSize:'11px' }
+  const sep = { borderLeft:'1px solid var(--border)' }
+  const stick = bg => ({ position:'sticky', left:0, zIndex:2, background: bg })
+  return (
+    <section style={{ border:'1px solid var(--accent)', borderRadius:'10px', padding:'16px', marginBottom:'22px', background:'var(--bg)' }}>
+      <div style={{ display:'flex', alignItems:'flex-start', justifyContent:'space-between', gap:'10px', flexWrap:'wrap', marginBottom:'10px' }}>
+        <div>
+          <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:800, fontSize:'18px', color:'var(--text)' }}>Ticker-wise Summary</div>
+          <div style={{ fontSize:'11px', color:'var(--muted)', fontFamily:mono, marginTop:'2px' }}>Position size = open shares at buy price ÷ Portfolio Size · Gross P&amp;L before MTF interest (open shares at live CMP)</div>
+        </div>
+        <div style={{ display:'flex', gap:'6px' }}>
+          {['Open','Closed','All'].map(f => (
+            <button key={f} onClick={() => setFilter(f)} className={filter === f ? 'btn btn-primary' : 'btn btn-ghost'} style={{ padding:'5px 10px', fontSize:'11px' }}>{f}</button>
+          ))}
+        </div>
+      </div>
+      <TopScrollX style={{ border:'1px solid var(--border)', borderRadius:'8px' }}>
+        <table className="data-table" style={{ tableLayout:'auto', width:'max-content', minWidth:'100%' }}>
+          <thead>
+            <tr>
+              <th rowSpan={2} style={{ ...stick('var(--bg)'), zIndex:3, verticalAlign:'bottom' }}>Ticker</th>
+              {portfolios.map(p => <th key={p.id} colSpan={2} style={{ ...sep, textAlign:'center', whiteSpace:'nowrap' }}>{p.name}</th>)}
+            </tr>
+            <tr>
+              {portfolios.map(p => (
+                <React.Fragment key={p.id}>
+                  <th className="r" style={{ ...sep, whiteSpace:'nowrap' }}>Position Size</th>
+                  <th className="r" style={{ whiteSpace:'nowrap' }}>Gross P&amp;L</th>
+                </React.Fragment>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {shown.length === 0 && <tr><td colSpan={portfolios.length * 2 + 1} style={{ textAlign:'center', color:'var(--muted)', padding:'18px' }}>No tickers</td></tr>}
+            {shown.map(x => {
+              const bg = x.anyOpen ? 'var(--bg)' : 'var(--surface2)'
+              return (
+                <tr key={x.symbol} style={{ background: bg }}>
+                  <td style={{ ...td, ...stick(bg), fontWeight:700, opacity: x.anyOpen ? 1 : 0.6 }}>{x.symbol}</td>
+                  {portfolios.map(p => {
+                    const c = x.cells[p.id]
+                    return (
+                      <React.Fragment key={p.id}>
+                        <td className="num" style={{ ...td, ...sep }}>{c ? PS(c.open, c.size) : ''}</td>
+                        <td className="num" style={td}>{c ? GP(c.gross) : ''}</td>
+                      </React.Fragment>
+                    )
+                  })}
+                </tr>
+              )
+            })}
+            <tr style={{ background:'var(--surface)' }}>
+              <td style={{ ...td, ...stick('var(--surface)'), fontWeight:800 }}>TOTAL</td>
+              {portfolios.map(p => (
+                <React.Fragment key={p.id}>
+                  <td className="num" style={{ ...td, ...sep, fontWeight:700 }}>{PS(tot[p.id].open, tot[p.id].size)}</td>
+                  <td className="num" style={{ ...td, fontWeight:700 }}>{GP(tot[p.id].gross)}</td>
+                </React.Fragment>
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      </TopScrollX>
+    </section>
+  )
+}
+
 function StatCard({ label, children, sub }) {
   return (
     <div style={{ border:'1px solid var(--border)', borderRadius:'8px', padding:'10px 12px', background:'var(--surface)', minWidth:'120px', flex:'1 1 120px' }}>
@@ -235,7 +366,7 @@ function SummaryPanel({ s }) {
         <StatCard label="Open risk %" sub={`of portfolio size · budget on open: ${s.openRiskPct.toFixed(2)}%`}>{s.openRiskOfCapital === null ? <Dash /> : pct(s.openRiskOfCapital)}</StatCard>
       </div>
       {s.bySetup.length > 0 && (
-        <div style={{ border:'1px solid var(--border)', borderRadius:'8px', overflowX:'auto', marginBottom:'12px', maxWidth:'640px' }}>
+        <TopScrollX style={{ border:'1px solid var(--border)', borderRadius:'8px', marginBottom:'12px', maxWidth:'640px' }}>
           <table className="data-table" style={{ tableLayout:'auto' }}>
             <thead><tr><th>Setup</th><th className="r">Trades</th><th className="r">Win %</th><th className="r">Avg P/L %</th><th className="r">Avg Gross R</th><th className="r">Net P/L</th></tr></thead>
             <tbody>
@@ -251,7 +382,7 @@ function SummaryPanel({ s }) {
               ))}
             </tbody>
           </table>
-        </div>
+        </TopScrollX>
       )}
     </>
   )
@@ -382,7 +513,7 @@ function PortfolioSection({ p, data, strategies, onEdit, onDelete, onDownload, o
 
       <SummaryPanel s={summary} />
 
-      <div style={{ border:'1px solid var(--border)', borderRadius:'8px', overflowX:'auto' }}>
+      <TopScrollX style={{ border:'1px solid var(--border)', borderRadius:'8px' }}>
         <table className="data-table" style={{ tableLayout:'auto', width:'max-content', minWidth:'100%' }}>
           <thead>
             <tr>
@@ -473,7 +604,7 @@ function PortfolioSection({ p, data, strategies, onEdit, onDelete, onDownload, o
             ))}
           </tbody>
         </table>
-      </div>
+      </TopScrollX>
 
       {excludedRows.length > 0 && (
         <div style={{ marginTop:'10px' }}>
@@ -728,7 +859,9 @@ export default function RiskManagementPage() {
           <div style={{ textAlign:'center', padding:'80px', color:'var(--muted)' }}>
             No portfolios yet. Click <b>+ Portfolio</b> to group one or more accounts.
           </div>
-        ) : portfolios.map(p => (
+        ) : (<>
+          <PortfolioTickerTable portfolios={portfolios} portfolioData={portfolioData} />
+          {portfolios.map(p => (
           <PortfolioSection key={p.id} p={p} data={portfolioData[p.id]} strategies={strategies}
             onEdit={() => setModal({ initial: p })}
             onDelete={() => deletePortfolio(p)}
@@ -741,7 +874,8 @@ export default function RiskManagementPage() {
               if (error) { alert('Could not save: ' + error.message); return }
               setPortfolios(ps => ps.map(x => x.id === p.id ? data : x))
             }} />
-        ))}
+          ))}
+        </>)}
       </main>
 
       {modal && (
