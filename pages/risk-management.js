@@ -3,13 +3,11 @@ import Head from 'next/head'
 import { useRouter } from 'next/router'
 import { supabase } from '../lib/supabase'
 import Sidebar from '../components/Sidebar'
-import { buildRow, buildPositions, summarize } from '../lib/riskCalc'
 import { COLUMNS, downloadRiskWorkbook } from '../lib/riskExcel'
-import { cachedJson, getPrices } from '../lib/clientCache'
+import { useRiskData, RISK_START_DATE as START_DATE } from '../lib/useRiskData'
+import PortfolioTickerTable, { TopScrollX } from '../components/PortfolioTickerTable'
 
 const ADMIN = 'gogoaheadgo@gmail.com'
-// Only trades bought on or after this date are part of Risk Management
-const START_DATE = '2026-09-25'
 // On-page columns: Open/Closed is shown by row shading (kept in the Excel file)
 const PAGE_COLUMNS = COLUMNS.filter(c => c.key !== 'status')
 // Columns frozen while scrolling sideways: fixed widths, left offsets after the 28px ✕ column
@@ -194,137 +192,6 @@ function PortfolioModal({ initial, options, onClose, onSave }) {
         </div>
       </div>
     </div>
-  )
-}
-
-// Wrapper for wide tables: the sideways scrollbar sits above the table instead of below it
-function TopScrollX({ style, children }) {
-  const top = useRef(null), body = useRef(null), sizer = useRef(null)
-  const [needed, setNeeded] = useState(false)
-  useEffect(() => {
-    const b = body.current
-    if (!b) return
-    const fit = () => {
-      if (sizer.current) sizer.current.style.width = `${b.scrollWidth}px`
-      setNeeded(b.scrollWidth > b.clientWidth + 1)
-    }
-    fit()
-    const ro = new ResizeObserver(fit)
-    ro.observe(b)
-    if (b.firstElementChild) ro.observe(b.firstElementChild)
-    return () => ro.disconnect()
-  }, [])
-  const sync = (from, to) => () => { if (from.current && to.current && to.current.scrollLeft !== from.current.scrollLeft) to.current.scrollLeft = from.current.scrollLeft }
-  return (
-    <div style={style}>
-      <div ref={top} onScroll={sync(top, body)} style={{ overflowX:'auto', overflowY:'hidden', height: needed ? '12px' : 0 }}>
-        <div ref={sizer} style={{ height:'1px' }} />
-      </div>
-      <div ref={body} onScroll={sync(body, top)} className="hide-x-scroll" style={{ overflowX:'auto' }}>{children}</div>
-    </div>
-  )
-}
-
-// One table for the whole page: a row per ticker, a column pair (Position Size, Gross P/L) per portfolio
-function PortfolioTickerTable({ portfolios, portfolioData }) {
-  const [filter, setFilter] = useState('Open')
-  const { lines, totals } = useMemo(() => {
-    const map = {}
-    const totals = {}
-    portfolios.forEach(p => {
-      const size = Number(p.portfolio_size) > 0 ? Number(p.portfolio_size) : null
-      const t = totals[p.id] = { open: 0, gross: null, size }
-      ;(portfolioData[p.id]?.rows || []).forEach(r => {
-        const x = map[r.symbol] || (map[r.symbol] = { symbol: r.symbol, anyOpen: false, cells: {} })
-        if (r.status === 'Open') x.anyOpen = true
-        const c = x.cells[p.id] || (x.cells[p.id] = { open: 0, gross: null, size })
-        const legs = r.legs.filter(l => !l.excluded)
-        const open = legs.reduce((s2,l) => s2 + (l.openValue || 0), 0)
-        const priced = legs.filter(l => l.sellValue !== null && l.sellValue !== undefined)
-        c.open += open; t.open += open
-        if (priced.length) {
-          const g = priced.reduce((s2,l) => s2 + l.sellValue - l.netBuy, 0)
-          c.gross = (c.gross || 0) + g; t.gross = (t.gross || 0) + g
-        }
-      })
-    })
-    const lines = Object.values(map).sort((a,b) => (b.anyOpen - a.anyOpen) || a.symbol.localeCompare(b.symbol))
-    return { lines, totals }
-  }, [portfolios, portfolioData])
-  const shown = lines.filter(x => filter === 'All' || (filter === 'Open' ? x.anyOpen : !x.anyOpen))
-  // Totals follow the filter
-  const tot = {}
-  portfolios.forEach(p => {
-    const cs = shown.map(x => x.cells[p.id]).filter(Boolean)
-    tot[p.id] = { open: cs.reduce((s2,c) => s2 + c.open, 0), gross: cs.some(c => c.gross !== null) ? cs.reduce((s2,c) => s2 + (c.gross || 0), 0) : null, size: totals[p.id]?.size }
-  })
-  if (!portfolios.length || !lines.length) return null
-  const PS = (open, size) => !open ? <Dash /> : size ? <span title={`₹${toINRd(open)} at buy price`}>{pct(open / size)}</span> : <span title="Set Portfolio Size to see %">₹{toINRd(open)}</span>
-  const GP = g => g === null || g === undefined ? <Dash /> : <Signed v={g}>{g >= 0 ? '+' : '−'}₹{toINRd(Math.abs(g))}</Signed>
-  const td = { whiteSpace:'nowrap', fontFamily:mono, fontSize:'11px' }
-  const sep = { borderLeft:'1px solid var(--border)' }
-  const stick = bg => ({ position:'sticky', left:0, zIndex:2, background: bg })
-  return (
-    <section style={{ border:'1px solid var(--accent)', borderRadius:'10px', padding:'16px', marginBottom:'22px', background:'var(--bg)' }}>
-      <div style={{ display:'flex', alignItems:'flex-start', justifyContent:'space-between', gap:'10px', flexWrap:'wrap', marginBottom:'10px' }}>
-        <div>
-          <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:800, fontSize:'18px', color:'var(--text)' }}>Ticker-wise Summary</div>
-          <div style={{ fontSize:'11px', color:'var(--muted)', fontFamily:mono, marginTop:'2px' }}>Position size = open shares at buy price ÷ Portfolio Size · Gross P&amp;L before MTF interest (open shares at live CMP)</div>
-        </div>
-        <div style={{ display:'flex', gap:'6px' }}>
-          {['Open','Closed','All'].map(f => (
-            <button key={f} onClick={() => setFilter(f)} className={filter === f ? 'btn btn-primary' : 'btn btn-ghost'} style={{ padding:'5px 10px', fontSize:'11px' }}>{f}</button>
-          ))}
-        </div>
-      </div>
-      <TopScrollX style={{ border:'1px solid var(--border)', borderRadius:'8px' }}>
-        <table className="data-table" style={{ tableLayout:'auto', width:'max-content', minWidth:'100%' }}>
-          <thead>
-            <tr>
-              <th rowSpan={2} style={{ ...stick('var(--bg)'), zIndex:3, verticalAlign:'bottom' }}>Ticker</th>
-              {portfolios.map(p => <th key={p.id} colSpan={2} style={{ ...sep, textAlign:'center', whiteSpace:'nowrap' }}>{p.name}</th>)}
-            </tr>
-            <tr>
-              {portfolios.map(p => (
-                <React.Fragment key={p.id}>
-                  <th className="r" style={{ ...sep, whiteSpace:'nowrap' }}>Position Size</th>
-                  <th className="r" style={{ whiteSpace:'nowrap' }}>Gross P&amp;L</th>
-                </React.Fragment>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {shown.length === 0 && <tr><td colSpan={portfolios.length * 2 + 1} style={{ textAlign:'center', color:'var(--muted)', padding:'18px' }}>No tickers</td></tr>}
-            {shown.map(x => {
-              const bg = x.anyOpen ? 'var(--bg)' : 'var(--surface2)'
-              return (
-                <tr key={x.symbol} style={{ background: bg }}>
-                  <td style={{ ...td, ...stick(bg), fontWeight:700, opacity: x.anyOpen ? 1 : 0.6 }}>{x.symbol}</td>
-                  {portfolios.map(p => {
-                    const c = x.cells[p.id]
-                    return (
-                      <React.Fragment key={p.id}>
-                        <td className="num" style={{ ...td, ...sep }}>{c ? PS(c.open, c.size) : ''}</td>
-                        <td className="num" style={td}>{c ? GP(c.gross) : ''}</td>
-                      </React.Fragment>
-                    )
-                  })}
-                </tr>
-              )
-            })}
-            <tr style={{ background:'var(--surface)' }}>
-              <td style={{ ...td, ...stick('var(--surface)'), fontWeight:800 }}>TOTAL</td>
-              {portfolios.map(p => (
-                <React.Fragment key={p.id}>
-                  <td className="num" style={{ ...td, ...sep, fontWeight:700 }}>{PS(tot[p.id].open, tot[p.id].size)}</td>
-                  <td className="num" style={{ ...td, fontWeight:700 }}>{GP(tot[p.id].gross)}</td>
-                </React.Fragment>
-              ))}
-            </tr>
-          </tbody>
-        </table>
-      </TopScrollX>
-    </section>
   )
 }
 
@@ -630,23 +497,8 @@ function PortfolioSection({ p, data, strategies, onEdit, onDelete, onDownload, o
 export default function RiskManagementPage() {
   const router = useRouter()
   const [session, setSession] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [accounts, setAccounts] = useState([])
-  const [trades, setTrades] = useState([])
-  const [ownExecs, setOwnExecs] = useState([])
-  const [ownFlows, setOwnFlows] = useState([])
-  const [subscribers, setSubscribers] = useState([])
-  const [subData, setSubData] = useState({})
-  const [portfolios, setPortfolios] = useState([])
-  const [inputs, setInputs] = useState({})
-  const [livePrices, setLivePrices] = useState({})
-  const [strategies, setStrategies] = useState([])
   const [modal, setModal] = useState(null) // { initial? }
-  const [dbError, setDbError] = useState('')
-  const fetchedTickers = useRef(new Set())
-
   const isAdmin = session?.user?.email === ADMIN
-  const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data:{ session } }) => { setSession(session); if (!session) router.push('/') })
@@ -654,131 +506,7 @@ export default function RiskManagementPage() {
     return () => subscription.unsubscribe()
   }, [])
 
-  const loadData = useCallback(async () => {
-    if (!session) return
-    const uid = session.user.id
-    const token = await getToken()
-    const [{ data: aData }, { data: tData }, { data: pData, error: pErr }, { data: iData, error: iErr }, flowsRes, stratRes] = await Promise.all([
-      supabase.from('accounts').select('*').eq('user_id', uid).order('name'),
-      supabase.from('trades').select('*').eq('user_id', uid).order('entry_date', { ascending: true }),
-      supabase.from('risk_portfolios').select('*').eq('user_id', uid).order('created_at'),
-      supabase.from('risk_trade_inputs').select('*').eq('user_id', uid),
-      fetch('/api/fund-flows', { headers:{ Authorization:`Bearer ${token}` } }).then(r => r.json()).catch(() => []),
-      fetch('/api/strategies', { headers:{ Authorization:`Bearer ${token}` } }).then(r => r.json()).catch(() => []),
-    ])
-    if (pErr || iErr) setDbError((pErr || iErr).message)
-    setAccounts(aData || [])
-    setTrades(tData || [])
-    setPortfolios(pData || [])
-    setInputs(Object.fromEntries((iData || []).map(i => [i.trade_id, i])))
-    setOwnFlows(Array.isArray(flowsRes) ? flowsRes : [])
-    setStrategies(Array.isArray(stratRes) ? stratRes : [])
-    if (tData?.length) {
-      const { data: eData } = await supabase.from('executions').select('*').in('trade_id', tData.map(t => t.id)).eq('user_id', uid)
-      setOwnExecs(eData || [])
-    }
-    setLoading(false)
-  }, [session]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => { if (session) loadData() }, [session, loadData])
-
-  // Admin: every subscriber (mirrored or not) with their trades, executions, accounts and fund flows
-  const loadSubscribers = useCallback(async () => {
-    const token = await getToken()
-    if (!token) return
-    const [mirror, all] = await Promise.all([
-      cachedJson('/api/admin/mirror', token).then(d => d || []),
-      cachedJson('/api/admin/all-subscribers', token).then(d => d || []),
-    ])
-    const map = {}
-    ;(Array.isArray(all) ? all : []).forEach(s => { map[s.id] = { id: s.id, name: s.name || s.email } })
-    ;(Array.isArray(mirror) ? mirror : []).forEach(m => { if (!map[m.subscriber_id]) map[m.subscriber_id] = { id: m.subscriber_id, name: m.subscriber_name || m.subscriber_email } })
-    delete map[session.user.id]
-    const subs = Object.values(map).sort((a,b) => String(a.name).localeCompare(String(b.name)))
-    setSubscribers(subs)
-    subs.forEach(async s => {
-      try {
-        const d = await cachedJson(`/api/admin/subscriber-trades?user_id=${s.id}`, token)
-        if (d.trades) setSubData(prev => ({ ...prev, [s.id]: d }))
-      } catch {}
-    })
-  }, [session])
-
-  useEffect(() => { if (session && isAdmin) loadSubscribers() }, [session, isAdmin, loadSubscribers])
-
-  const ownId = session?.user?.id
-  const subName = id => (subscribers.find(s => s.id === id)?.name || 'Subscriber').split(' ')[0]
-
-  // Every account that can go into a portfolio
-  const accountOptions = useMemo(() => {
-    if (!ownId) return []
-    const opts = []
-    const ownNames = [...new Set([...accounts.map(a => a.name), ...trades.map(t => t.account).filter(Boolean)])]
-    ownNames.forEach(a => opts.push({ group:'My accounts', owner_id: ownId, account: a, tradeCount: trades.filter(t => t.account === a).length }))
-    subscribers.forEach(s => {
-      const d = subData[s.id]
-      if (!d) return
-      const names = [...new Set([...(d.accounts || []).map(a => a.name), ...(d.trades || []).map(t => t.account).filter(Boolean)])]
-      names.forEach(a => opts.push({ group: s.name, owner_id: s.id, account: a, tradeCount: d.trades.filter(t => t.account === a).length }))
-    })
-    return opts
-  }, [ownId, accounts, trades, subscribers, subData])
-
-  const execsByTrade = useMemo(() => {
-    const m = {}
-    const add = e => { (m[e.trade_id] = m[e.trade_id] || []).push(e) }
-    ownExecs.forEach(add)
-    Object.values(subData).forEach(d => (d.executions || []).forEach(add))
-    return m
-  }, [ownExecs, subData])
-
-  const memberTrades = useCallback(m => {
-    const list = m.owner_id === ownId ? trades : (subData[m.owner_id]?.trades || [])
-    const label = m.owner_id === ownId ? m.account : `${subName(m.owner_id)} · ${m.account}`
-    return list.filter(t => t.account === m.account).map(t => ({ ...t, _accountLabel: label }))
-  }, [ownId, trades, subData, subscribers]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Capital for one account = net deposits + realised P/L of its closed trades
-  const memberCapital = useCallback(m => {
-    const flows = m.owner_id === ownId ? ownFlows : (subData[m.owner_id]?.fund_flows || [])
-    const net = flows.filter(f => f.account_name === m.account).reduce((s,f) => s + (f.type === 'ADD' ? 1 : f.type === 'WITHDRAW' ? -1 : 0) * Number(f.amount), 0)
-    const realised = memberTrades(m).filter(t => t.status === 'CLOSED').reduce((s,t) => {
-      const ex = execsByTrade[t.id] || []
-      return s + (ex.length ? ex.reduce((a,e) => a + (Number(e.price) - Number(t.entry_price)) * Number(e.quantity), 0) : (Number(t.realized_gains) || 0))
-    }, 0)
-    return net + realised
-  }, [ownId, ownFlows, subData, memberTrades, execsByTrade])
-
-  // Live prices for open trades shown in any portfolio
-  useEffect(() => {
-    const tickers = new Set()
-    portfolios.forEach(p => (p.members || []).forEach(m => memberTrades(m).forEach(t => { if (t.status !== 'CLOSED') tickers.add(t.ticker) })))
-    const fresh = [...tickers].filter(t => !fetchedTickers.current.has(t))
-    if (!fresh.length) return
-    fresh.forEach(t => fetchedTickers.current.add(t))
-    // One batch call, reused 15 min (lib/clientCache.js)
-    getPrices(fresh).then(px => setLivePrices(prev => ({ ...prev, ...Object.fromEntries(Object.entries(px).map(([t, q]) => [t, q.price])) })))
-  }, [portfolios, memberTrades])
-
-  const portfolioData = useMemo(() => {
-    const out = {}
-    portfolios.forEach(p => {
-      const members = p.members || []
-      const excluded = new Set(p.excluded_trade_ids || [])
-      const seen = new Set()
-      const all = []
-      members.forEach(m => memberTrades(m).forEach(t => { if (!seen.has(t.id) && String(t.entry_date).slice(0,10) >= START_DATE) { seen.add(t.id); all.push(t) } }))
-      all.sort((a,b) => String(a.entry_date).localeCompare(String(b.entry_date)) || String(a.created_at).localeCompare(String(b.created_at)))
-      // One row per position (ticker across all accounts); inputs are keyed by the position's first trade
-      const rows = buildPositions(all, execsByTrade, inputs, livePrices, excluded, p.portfolio_size, trades)  // own (admin) entries supply registered SL / setup
-      const excludedRows = all.filter(t => excluded.has(t.id)).map(t => buildRow(t, execsByTrade[t.id] || [], undefined, livePrices[t.ticker]))
-      // Portfolio Size, when entered, is the capital; otherwise fall back to net deposits + realised P/L
-      const capital = Number(p.portfolio_size) > 0 ? Number(p.portfolio_size) : members.reduce((s,m) => s + memberCapital(m), 0)
-      const accountsLabel = members.map(m => m.owner_id === ownId ? m.account : `${subName(m.owner_id)} · ${m.account}`).join(', ')
-      out[p.id] = { rows, excludedRows, summary: summarize(rows, capital), accountsLabel }
-    })
-    return out
-  }, [portfolios, memberTrades, execsByTrade, inputs, livePrices, memberCapital, ownId]) // eslint-disable-line react-hooks/exhaustive-deps
+  const { loading, dbError, trades, portfolios, setPortfolios, inputs, setInputs, strategies, ownId, accountOptions, portfolioData } = useRiskData(session, isAdmin)
 
   const savePortfolio = async ({ name, members, portfolio_size }, existing) => {
     if (existing) {

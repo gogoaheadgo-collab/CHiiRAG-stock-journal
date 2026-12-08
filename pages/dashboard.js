@@ -9,6 +9,8 @@ import { useTableFilter, FilterDropdown } from '../components/TableFilter'
 import Sidebar from '../components/Sidebar'
 import { cachedJson, getPrices } from '../lib/clientCache'
 import { getOwnData } from '../lib/ownData'
+import { useRiskData } from '../lib/useRiskData'
+import PortfolioTickerTable from '../components/PortfolioTickerTable'
 
 const ADMIN = 'gogoaheadgo@gmail.com'
 
@@ -318,6 +320,8 @@ export default function Dashboard() {
   const [pnlFY, setPnlFY] = useState(() => { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1 })
 
   const isAdmin = session?.user?.email === ADMIN
+  // Risk Management portfolios, for the ticker-wise summary below Monthly P&L
+  const risk = useRiskData(session, isAdmin)
   const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token
 
   useEffect(() => {
@@ -1326,6 +1330,11 @@ export default function Dashboard() {
                 </div>
               )
             })()}
+
+            {/* Ticker-wise summary across Risk Management portfolios */}
+            {!risk.loading && risk.portfolios.length > 0 && (
+              <PortfolioTickerTable portfolios={risk.portfolios} portfolioData={risk.portfolioData} />
+            )}
 
             {/* OPEN POSITIONS TABLE */}
             {openTrades.length > 0 && (
