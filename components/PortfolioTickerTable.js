@@ -37,7 +37,6 @@ export function TopScrollX({ style, children }) {
 // One table: a row per ticker, a column pair (Position Size, Gross P&L) per portfolio.
 // % figures are of the portfolio's total value (Portfolio Size, else net deposits + realised P/L).
 export default function PortfolioTickerTable({ portfolios, portfolioData }) {
-  const [filter, setFilter] = useState('Open')
   const [sort, setSort] = useState(null) // { key: 'symbol' | `${portfolioId}:ps` | `${portfolioId}:gp`, dir }
 
   const lines = useMemo(() => {
@@ -45,9 +44,9 @@ export default function PortfolioTickerTable({ portfolios, portfolioData }) {
     portfolios.forEach(p => {
       const cap = portfolioData[p.id]?.summary?.capital
       const size = cap > 0 ? cap : null
-      ;(portfolioData[p.id]?.rows || []).forEach(r => {
-        const x = map[r.symbol] || (map[r.symbol] = { symbol: r.symbol, anyOpen: false, cells: {} })
-        if (r.status === 'Open') x.anyOpen = true
+      // Open positions only: a portfolio that has no open position in the ticker shows —
+      ;(portfolioData[p.id]?.rows || []).filter(r => r.status === 'Open').forEach(r => {
+        const x = map[r.symbol] || (map[r.symbol] = { symbol: r.symbol, cells: {} })
         const c = x.cells[p.id] || (x.cells[p.id] = { open: 0, gross: null, size })
         const legs = r.legs.filter(l => !l.excluded)
         c.open += legs.reduce((s,l) => s + (l.openValue || 0), 0)
@@ -58,9 +57,13 @@ export default function PortfolioTickerTable({ portfolios, portfolioData }) {
     return Object.values(map)
   }, [portfolios, portfolioData])
 
+  // Default order: highest Position Size in the first portfolio
+  const firstId = portfolios[0]?.id
+  const eff = sort || (firstId ? { key: `${firstId}:ps`, dir: 'desc' } : null)
   const shown = useMemo(() => {
-    const list = lines.filter(x => filter === 'All' || (filter === 'Open' ? x.anyOpen : !x.anyOpen))
-    if (!sort) return [...list].sort((a,b) => (b.anyOpen - a.anyOpen) || a.symbol.localeCompare(b.symbol))
+    const list = lines
+    const sort = eff
+    if (!sort) return [...list].sort((a,b) => a.symbol.localeCompare(b.symbol))
     const [pid, kind] = sort.key.split(':')
     const val = x => sort.key === 'symbol' ? x.symbol : (() => { const c = x.cells[pid]; if (!c) return null; return kind === 'ps' ? (c.open || null) : c.gross })()
     return [...list].sort((a,b) => {
@@ -70,11 +73,10 @@ export default function PortfolioTickerTable({ portfolios, portfolioData }) {
       const c = typeof x === 'number' ? x - y : String(x).localeCompare(String(y))
       return sort.dir === 'asc' ? c : -c
     })
-  }, [lines, filter, sort])
+  }, [lines, eff?.key, eff?.dir]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!portfolios.length || !lines.length) return null
 
-  // Totals follow the Open / Closed / All filter
   const tot = {}
   portfolios.forEach(p => {
     const cs = shown.map(x => x.cells[p.id]).filter(Boolean)
@@ -82,14 +84,14 @@ export default function PortfolioTickerTable({ portfolios, portfolioData }) {
     tot[p.id] = { open: cs.reduce((s,c) => s + c.open, 0), gross: cs.some(c => c.gross !== null) ? cs.reduce((s,c) => s + (c.gross || 0), 0) : null, size: cap > 0 ? cap : null }
   })
 
-  const toggleSort = key => setSort(s => !s || s.key !== key ? { key, dir: key === 'symbol' ? 'asc' : 'desc' } : s.dir === (key === 'symbol' ? 'asc' : 'desc') ? { key, dir: key === 'symbol' ? 'desc' : 'asc' } : null)
+  const toggleSort = key => setSort(() => { const s = eff; return !s || s.key !== key ? { key, dir: key === 'symbol' ? 'asc' : 'desc' } : s.dir === (key === 'symbol' ? 'asc' : 'desc') ? { key, dir: key === 'symbol' ? 'desc' : 'asc' } : null })
   const SortBtn = ({ k }) => {
-    const on = sort?.key === k
+    const on = eff?.key === k
     return (
       <button onClick={() => toggleSort(k)} title="Sort"
         style={{ marginLeft:'6px', minWidth:'26px', height:'24px', padding:'0 6px', border:`1px solid ${on ? 'var(--accent)' : 'var(--border2, var(--border))'}`, borderRadius:'5px',
           background: on ? 'var(--accent)' : 'var(--surface)', color: on ? '#fff' : 'var(--muted)', cursor:'pointer', fontSize:'13px', lineHeight:'22px', verticalAlign:'middle' }}>
-        {on ? (sort.dir === 'asc' ? '▲' : '▼') : '⇅'}
+        {on ? (eff.dir === 'asc' ? '▲' : '▼') : '⇅'}
       </button>
     )
   }
@@ -107,12 +109,7 @@ export default function PortfolioTickerTable({ portfolios, portfolioData }) {
       <div style={{ display:'flex', alignItems:'flex-start', justifyContent:'space-between', gap:'10px', flexWrap:'wrap', marginBottom:'10px' }}>
         <div>
           <div style={{ fontFamily:'Bookman Old Style, serif', fontWeight:800, fontSize:'18px', color:'var(--text)' }}>Ticker-wise Summary</div>
-          <div style={{ fontSize:'11px', color:'var(--muted)', fontFamily:mono, marginTop:'2px' }}>Position size = open shares at buy price ÷ portfolio value · Gross P&amp;L ₹ (% of portfolio value), before MTF interest, open shares at live CMP</div>
-        </div>
-        <div style={{ display:'flex', gap:'6px' }}>
-          {['Open','Closed','All'].map(f => (
-            <button key={f} onClick={() => setFilter(f)} className={filter === f ? 'btn btn-primary' : 'btn btn-ghost'} style={{ padding:'5px 10px', fontSize:'11px' }}>{f}</button>
-          ))}
+          <div style={{ fontSize:'11px', color:'var(--muted)', fontFamily:mono, marginTop:'2px' }}>Open positions only · Position size = open shares at buy price ÷ portfolio value · Gross P&amp;L ₹ (% of portfolio value), before MTF interest, open shares at live CMP</div>
         </div>
       </div>
       <TopScrollX style={{ border:'1px solid var(--border)', borderRadius:'8px' }}>
@@ -134,16 +131,16 @@ export default function PortfolioTickerTable({ portfolios, portfolioData }) {
           <tbody>
             {shown.length === 0 && <tr><td colSpan={portfolios.length * 2 + 1} style={{ textAlign:'center', color:'var(--muted)', padding:'18px' }}>No tickers</td></tr>}
             {shown.map(x => {
-              const bg = x.anyOpen ? 'var(--bg)' : 'var(--surface2)'
+              const bg = 'var(--bg)'
               return (
                 <tr key={x.symbol} style={{ background: bg }}>
-                  <td style={{ ...td, ...stick(bg), fontWeight:700, opacity: x.anyOpen ? 1 : 0.6 }}>{x.symbol}</td>
+                  <td style={{ ...td, ...stick(bg), fontWeight:700 }}>{x.symbol}</td>
                   {portfolios.map(p => {
                     const c = x.cells[p.id]
                     return (
                       <React.Fragment key={p.id}>
-                        <td className="num" style={{ ...td, ...sep }}>{c ? PS(c.open, c.size) : ''}</td>
-                        <td className="num" style={td}>{c ? GP(c.gross, c.size) : ''}</td>
+                        <td className="num" style={{ ...td, ...sep }}>{c ? PS(c.open, c.size) : <Dash />}</td>
+                        <td className="num" style={td}>{c ? GP(c.gross, c.size) : <Dash />}</td>
                       </React.Fragment>
                     )
                   })}
