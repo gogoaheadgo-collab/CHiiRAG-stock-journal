@@ -26,7 +26,7 @@ export function TopScrollX({ style, children }) {
   const sync = (from, to) => () => { if (from.current && to.current && to.current.scrollLeft !== from.current.scrollLeft) to.current.scrollLeft = from.current.scrollLeft }
   return (
     <div style={style}>
-      <div ref={top} onScroll={sync(top, body)} style={{ overflowX:'auto', overflowY:'hidden', height: needed ? '12px' : 0 }}>
+      <div ref={top} onScroll={sync(top, body)} style={{ overflowX:'auto', overflowY:'hidden', height: needed ? '16px' : 0, marginBottom: needed ? '2px' : 0 }}>
         <div ref={sizer} style={{ height:'1px' }} />
       </div>
       <div ref={body} onScroll={sync(body, top)} className="hide-x-scroll" style={{ overflowX:'auto' }}>{children}</div>
