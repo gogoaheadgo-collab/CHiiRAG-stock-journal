@@ -122,7 +122,11 @@ export default function PortfolioTickerTable({ portfolios, portfolioData }) {
             <tr>
               {portfolios.map(p => (
                 <React.Fragment key={p.id}>
-                  <th style={{ ...th, ...sep }}>Position Size<SortBtn k={`${p.id}:ps`} /></th>
+                  <th style={{ ...sep, textAlign:'right', whiteSpace:'normal', lineHeight:1.25 }}>
+                    <span style={{ display:'inline-flex', alignItems:'center', justifyContent:'flex-end', gap:'0' }}>
+                      <span style={{ textAlign:'right' }}>Position<br />Size</span><SortBtn k={`${p.id}:ps`} />
+                    </span>
+                  </th>
                   <th style={th}>Gross P&amp;L (%)<SortBtn k={`${p.id}:gp`} /></th>
                 </React.Fragment>
               ))}
