@@ -24,7 +24,7 @@ function triggerCSVDownload(csvContent, filename) {
   window.document.body.removeChild(link)
   window.URL.revokeObjectURL(url)
 }
-function MirroredView({ mirrorInfo, mTrades, mExecs, mExecsMap, mirrorFilter, setMirrorFilter, livePrices, toINRd, toINR, loadMirroredTrades, activeMirror, selectedMonth, setSelectedMonth, canEdit = false, session, onNewEntry, onEditTrade, onAddExec, onDeleteExec, onAutoClose }) {
+function MirroredView({ mirrorInfo, mTrades, mExecs, mExecsMap, mirrorFilter, setMirrorFilter, livePrices, toINRd, toINR, loadMirroredTrades, activeMirror, selectedMonth, setSelectedMonth, canEdit = false, session, onNewEntry, onEditTrade, onDeleteTrade, onAddExec, onDeleteExec, onAutoClose }) {
   const mColumns = React.useMemo(() => [
     { key: 'ticker', filterable: true, sortable: true },
     { key: 'account', filterable: true, sortable: true },
@@ -198,6 +198,14 @@ function MirroredView({ mirrorInfo, mTrades, mExecs, mExecsMap, mirrorFilter, se
                               {canEdit && (
                                 <button title="Edit trade" onClick={e => { e.stopPropagation(); onEditTrade(trade) }}
                                   style={{ background:'none', border:'1px solid var(--border)', borderRadius:'4px', color:'var(--muted)', cursor:'pointer', fontSize:'10px', padding:'0 5px', lineHeight:'16px' }}>✎</button>
+                              )}
+                              {canEdit && trade.status === 'OPEN' && (
+                                <button title="Exit (sell) — opens the sell panel" onClick={e => { e.stopPropagation(); setExpandedTrade(trade.id) }}
+                                  style={{ background:'none', border:'1px solid var(--bear)', borderRadius:'4px', color:'var(--bear)', cursor:'pointer', fontSize:'9px', fontWeight:700, padding:'0 5px', lineHeight:'16px' }}>EXIT</button>
+                              )}
+                              {canEdit && onDeleteTrade && (
+                                <button title="Delete trade" onClick={e => { e.stopPropagation(); onDeleteTrade(trade) }}
+                                  style={{ background:'none', border:'1px solid var(--border)', borderRadius:'4px', color:'var(--bear)', cursor:'pointer', fontSize:'10px', padding:'0 5px', lineHeight:'16px' }}>🗑</button>
                               )}
                             </div>
                           </div>
@@ -565,6 +573,31 @@ export default function AccountsPage() {
       setMirrorNewAcct(null)
       await loadMirroredTrades(activeMirror)
     } catch (e) { alert('Could not add account: ' + e.message) }
+  }
+  const mirrorRenameAccount = async (oldName) => {
+    const n = prompt(`Rename account "${oldName}" to:`, oldName)
+    if (!n || !n.trim() || n.trim().toUpperCase() === oldName) return
+    try {
+      await subscriberOp('PUT', { entity:'account', old_name: oldName, name: n.trim().toUpperCase() })
+      if (activeMirrorAccount === oldName) setActiveMirrorAccount(n.trim().toUpperCase())
+      await loadMirroredTrades(activeMirror)
+    } catch (e) { alert('Could not rename: ' + e.message) }
+  }
+  const mirrorDeleteAccount = async (name, tradeCount) => {
+    if (!confirm(`🗑 Delete account "${name}" from this subscriber?\n\nThis permanently deletes its ${tradeCount} trade${tradeCount === 1 ? '' : 's'} and all sell history.`)) return
+    if (tradeCount > 0 && !confirm(`⚠️ CONFIRM DELETE\n\nAccount: ${name}\n\nAre you absolutely sure? This cannot be undone.`)) return
+    try {
+      await subscriberOp('DELETE', { entity:'account', name })
+      if (activeMirrorAccount === name) setActiveMirrorAccount(null)
+      await loadMirroredTrades(activeMirror)
+    } catch (e) { alert('Could not delete: ' + e.message) }
+  }
+  const mirrorDeleteTrade = async (trade) => {
+    if (!confirm(`🗑 Delete ${trade.ticker} (${trade.account || '—'}) from this subscriber?\n\nThis also removes all its sell history. It cannot be undone.`)) return
+    try {
+      await subscriberOp('DELETE', { entity:'trade', id: trade.id })
+      await loadMirroredTrades(activeMirror)
+    } catch (e) { alert('Could not delete: ' + e.message) }
   }
   const mirrorDeleteExec = async (execId) => {
     await subscriberOp('DELETE', { entity:'execution', id: execId })
@@ -935,19 +968,26 @@ export default function AccountsPage() {
                     const acctTrades = activeMirrorAllTrades.filter(t => t.account === acctName)
                     const acctOpen   = acctTrades.filter(t => t.status === 'OPEN').length
                     const isActive   = activeMirrorAccount === acctName
+                    const smallBtn = { background:'none', border:'1px solid var(--border)', borderRadius:'4px', cursor:'pointer', fontSize:'11px', padding:'2px 6px', lineHeight:'14px' }
                     return (
-                      <button key={acctName} onClick={() => { setActiveMirrorAccount(acctName); setMirrorFilter('ALL') }} style={{
-                        padding:'6px 16px', borderRadius:'6px', cursor:'pointer', fontSize:'11px',
-                        fontFamily:'DM Mono, monospace', fontWeight:600,
-                        border:`2px solid ${isActive ? 'var(--gold)' : 'var(--border)'}`,
-                        background: isActive ? 'rgba(245,158,11,0.1)' : 'var(--surface)',
-                        color: isActive ? 'var(--gold)' : 'var(--muted)',
-                      }}>
-                        {acctName}
-                        <span style={{ marginLeft:'6px', fontSize:'9px', opacity:0.8 }}>
-                          {acctOpen > 0 ? `${acctOpen} open` : `${acctTrades.length} trades`}
-                        </span>
-                      </button>
+                      <span key={acctName} style={{ display:'inline-flex', alignItems:'center', gap:'4px' }}>
+                        <button onClick={() => { setActiveMirrorAccount(acctName); setMirrorFilter('ALL') }} style={{
+                          padding:'6px 16px', borderRadius:'6px', cursor:'pointer', fontSize:'11px',
+                          fontFamily:'DM Mono, monospace', fontWeight:600,
+                          border:`2px solid ${isActive ? 'var(--gold)' : 'var(--border)'}`,
+                          background: isActive ? 'rgba(245,158,11,0.1)' : 'var(--surface)',
+                          color: isActive ? 'var(--gold)' : 'var(--muted)',
+                        }}>
+                          {acctName}
+                          <span style={{ marginLeft:'6px', fontSize:'9px', opacity:0.8 }}>
+                            {acctOpen > 0 ? `${acctOpen} open` : `${acctTrades.length} trades`}
+                          </span>
+                        </button>
+                        {isAdmin && (<>
+                          <button title="Rename account" onClick={() => mirrorRenameAccount(acctName)} style={{ ...smallBtn, color:'var(--muted)' }}>✎</button>
+                          <button title="Delete account and all its trades" onClick={() => mirrorDeleteAccount(acctName, acctTrades.length)} style={{ ...smallBtn, color:'var(--bear)' }}>🗑</button>
+                        </>)}
+                      </span>
                     )
                   })}
                   {isAdmin && (mirrorNewAcct === null ? (
@@ -981,6 +1021,7 @@ export default function AccountsPage() {
             session={session}
             onNewEntry={() => setShowMirrorAdd(true)}
             onEditTrade={t => setMirrorEditingTrade(t)}
+            onDeleteTrade={mirrorDeleteTrade}
             onAddExec={mirrorAddExec}
             onDeleteExec={mirrorDeleteExec}
             onAutoClose={mirrorAutoClose}

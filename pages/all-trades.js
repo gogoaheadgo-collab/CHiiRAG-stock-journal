@@ -375,7 +375,11 @@ export default function AllTradesPage() {
       const exs = execMap[trade.id] || []
       return s + exs.reduce((es, e) => es + (Number(e.price) - Number(trade.entry_price)) * Number(e.quantity), 0)
     }, 0)
-    return { ticker, totalQty, currQty, cmp, totalInvestment, actualInvestment, unrealised, realised, rows }
+    // Exit = average price of all sells (partial + full) across the ticker's trades
+    const sells = rows.flatMap(({ trade, execMap }) => execMap[trade.id] || [])
+    const soldQty = sells.reduce((s, e) => s + Number(e.quantity || 0), 0)
+    const exitAvg = soldQty > 0 ? sells.reduce((s, e) => s + Number(e.price) * Number(e.quantity), 0) / soldQty : null
+    return { ticker, totalQty, currQty, cmp, exitAvg, totalInvestment, actualInvestment, unrealised, realised, rows }
   }).sort((a, b) => a.ticker.localeCompare(b.ticker))
 
   const tickerSummary = useMemo(() => {
@@ -518,13 +522,13 @@ export default function AllTradesPage() {
               <table className="data-table">
                 <colgroup>
                   <col style={{ width:'12%' }} />
-                  <col style={{ width:'7%' }} />
-                  <col style={{ width:'7%' }} />
                   <col style={{ width:'9%' }} />
-                  <col style={{ width:'13%' }} />
-                  <col style={{ width:'13%' }} />
-                  <col style={{ width:'14%' }} />
-                  <col style={{ width:'14%' }} />
+                  <col style={{ width:'9%' }} />
+                  <col style={{ width:'9%' }} />
+                  <col style={{ width:'12%' }} />
+                  <col style={{ width:'11%' }} />
+                  <col style={{ width:'19%' }} />
+                  <col style={{ width:'19%' }} />
                 </colgroup>
                 <thead>
                   <tr>
@@ -546,9 +550,9 @@ export default function AllTradesPage() {
                         />
                       )}
                     </th>
-                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tkSort('totalQty')}><span className="col-header" style={{ justifyContent:'flex-end' }}>Total Qty{tkArrow('totalQty')}</span></th>
-                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tkSort('currQty')}><span className="col-header" style={{ justifyContent:'flex-end' }}>Curr Qty{tkArrow('currQty')}</span></th>
+                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tkSort('currQty')} title="Total qty / current (unsold) qty"><span className="col-header" style={{ justifyContent:'flex-end' }}>Total / Curr Qty{tkArrow('currQty')}</span></th>
                     <th className="r" style={{ cursor:'pointer' }} onClick={() => tkSort('cmp')}><span className="col-header" style={{ justifyContent:'flex-end' }}>CMP{tkArrow('cmp')}</span></th>
+                    <th className="r" style={{ cursor:'pointer' }} onClick={() => tkSort('exitAvg')} title="Average price of all exits (partial + full)"><span className="col-header" style={{ justifyContent:'flex-end' }}>Exit{tkArrow('exitAvg')}</span></th>
                     <th className="r" style={{ cursor:'pointer' }} onClick={() => tkSort('totalInvestment')}><span className="col-header" style={{ justifyContent:'flex-end' }}>Total Inv.{tkArrow('totalInvestment')}</span></th>
                     <th className="r" style={{ cursor:'pointer' }} onClick={() => tkSort('actualInvestment')}><span className="col-header" style={{ justifyContent:'flex-end' }}>Actual Inv.{tkArrow('actualInvestment')}</span></th>
                     <th className="r" style={{ cursor:'pointer' }} onClick={() => tkSort('unrealised')}><span className="col-header" style={{ justifyContent:'flex-end' }}>Unreal. P&L{tkArrow('unrealised')}</span></th>
@@ -566,17 +570,17 @@ export default function AllTradesPage() {
                             <span className="tk-name">{tg.ticker}</span>
                           </div>
                         </td>
-                        <td className="num">{toINR(tg.totalQty)}</td>
-                        <td className="num" style={{ fontWeight:700, color: tg.currQty===0?'var(--bear)':tg.currQty<tg.totalQty?'var(--gold)':'var(--text)' }}>{toINR(tg.currQty)}</td>
+                        <td className="num">{toINR(tg.totalQty)} / <b style={{ color: tg.currQty===0?'var(--bear)':tg.currQty<tg.totalQty?'var(--gold)':'var(--text)' }}>{toINR(tg.currQty)}</b></td>
                         <td className="num">{tg.cmp ? `Rs.${toINRd(tg.cmp)}` : <span className="neutral">—</span>}</td>
+                        <td className="num">{tg.exitAvg ? `Rs.${toINRd(tg.exitAvg)}` : <span className="neutral">—</span>}</td>
                         <td className="num">Rs.{toINRd(tg.totalInvestment)}</td>
                         <td className="num">{tg.actualInvestment > 0 ? `Rs.${toINRd(tg.actualInvestment)}` : <span className="neutral">—</span>}</td>
-                        <td className="num">
+                        <td className="num" style={{ fontSize:'13px' }}>
                           {tg.cmp
                             ? <span className={tg.unrealised>=0?'pnl-pos':'pnl-neg'}>{pnlSign(tg.unrealised)}Rs.{toINRd(Math.abs(tg.unrealised))}</span>
                             : <span className="neutral">—</span>}
                         </td>
-                        <td className="num">
+                        <td className="num" style={{ fontSize:'13px' }}>
                           {tg.realised !== 0
                             ? <span className={tg.realised>=0?'pnl-pos':'pnl-neg'}>{pnlSign(tg.realised)}Rs.{toINRd(Math.abs(tg.realised))}</span>
                             : <span className="neutral">—</span>}
@@ -590,29 +594,18 @@ export default function AllTradesPage() {
                             <td style={{ paddingLeft:'20px' }}>
                               <div style={{ fontSize:'11px', fontFamily:'DM Mono, monospace', fontWeight:600, color: isSub?'var(--gold)':'var(--accent)', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{acctLabel}</div>
                               <div style={{ fontSize:'9px', color:'var(--muted)', fontFamily:'DM Mono, monospace' }}>Entry: Rs.{toINRd(r.entryPrice)} · {trade.entry_date?.slice(0,10)}</div>
-                              {r.exitPrice && (r.totalSold > 0 || trade.status === 'CLOSED') && (() => {
-                                // Exit = weighted average of all sells so far; date = latest sell (or exit date)
-                                const lastSell = r.execs.reduce((d, e) => (!d || String(e.date) > d) ? String(e.date) : d, null)
-                                const exitDate = (lastSell || trade.exit_date || '').slice(0,10)
-                                const partial = trade.status !== 'CLOSED'
-                                return (
-                                  <div style={{ fontSize:'9px', color: partial ? 'var(--gold)' : 'var(--muted)', fontFamily:'DM Mono, monospace' }}>
-                                    Exit{partial ? ' (partial)' : ''}: Rs.{toINRd(r.exitPrice)}{exitDate ? ` · ${exitDate}` : ''}
-                                  </div>
-                                )
-                              })()}
                             </td>
-                            <td className="num">{toINR(r.originalQty)}</td>
-                            <td className="num" style={{ fontWeight:700, color: r.currentQty===0?'var(--bear)':r.currentQty<r.originalQty?'var(--gold)':'var(--text)' }}>{toINR(r.currentQty)}</td>
+                            <td className="num">{toINR(r.originalQty)} / <b style={{ color: r.currentQty===0?'var(--bear)':r.currentQty<r.originalQty?'var(--gold)':'var(--text)' }}>{toINR(r.currentQty)}</b></td>
                             <td className="num">{r.cmp ? `Rs.${toINRd(r.cmp)}` : <span className="neutral">—</span>}</td>
+                            <td className="num">{r.exitPrice && (r.totalSold > 0 || trade.status === 'CLOSED') ? `Rs.${toINRd(r.exitPrice)}` : <span className="neutral">—</span>}</td>
                             <td className="num">Rs.{toINRd(r.investment)}</td>
                             <td className="num">{r.actualInv > 0 ? `Rs.${toINRd(r.actualInv)}` : <span className="neutral">—</span>}</td>
-                            <td className="num">
+                            <td className="num" style={{ fontSize:'13px' }}>
                               {r.unrealisedPnL !== null
                                 ? <span className={r.unrealisedPnL>=0?'pnl-pos':'pnl-neg'}>{pnlSign(r.unrealisedPnL)}Rs.{toINRd(Math.abs(r.unrealisedPnL))}</span>
                                 : <span className="neutral">—</span>}
                             </td>
-                            <td className="num">
+                            <td className="num" style={{ fontSize:'13px' }}>
                               {r.realisedPnL !== 0
                                 ? <span className={r.realisedPnL>=0?'pnl-pos':'pnl-neg'}>{pnlSign(r.realisedPnL)}Rs.{toINRd(Math.abs(r.realisedPnL))}</span>
                                 : <span className="neutral">—</span>}
