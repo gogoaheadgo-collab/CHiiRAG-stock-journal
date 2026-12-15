@@ -556,6 +556,16 @@ export default function AccountsPage() {
     await subscriberOp('POST', { entity:'execution', trade_id: tradeId, ...exec })
     await loadMirroredTrades(activeMirror)
   }
+  const [mirrorNewAcct, setMirrorNewAcct] = useState(null)   // null = closed, string = name being typed
+  const mirrorAddAccount = async () => {
+    const name = (mirrorNewAcct || '').trim().toUpperCase()
+    if (!name) return
+    try {
+      await subscriberOp('POST', { entity:'account', name })
+      setMirrorNewAcct(null)
+      await loadMirroredTrades(activeMirror)
+    } catch (e) { alert('Could not add account: ' + e.message) }
+  }
   const mirrorDeleteExec = async (execId) => {
     await subscriberOp('DELETE', { entity:'execution', id: execId })
     await loadMirroredTrades(activeMirror)
@@ -905,8 +915,9 @@ export default function AccountsPage() {
           <>
             {/* Sub-account tiles for this mirrored subscriber */}
             {(() => {
-              const mirrorSubAccts = [...new Set(activeMirrorAllTrades.map(t => t.account).filter(Boolean))]
-              if (mirrorSubAccts.length <= 1) return null
+              // Accounts the subscriber has (incl. ones with no trades yet) + any named on trades
+              const mirrorSubAccts = [...new Set([...(mirroredAcctLists[activeMirror] || []).map(a => a.name), ...activeMirrorAllTrades.map(t => t.account)].filter(Boolean))]
+              if (mirrorSubAccts.length <= 1 && !isAdmin) return null
               return (
                 <div style={{ display:'flex', gap:'10px', flexWrap:'wrap', marginBottom:'16px', alignItems:'center' }}>
                   <div style={{ fontSize:'10px', color:'var(--muted)', fontFamily:'DM Mono, monospace', letterSpacing:'0.1em', marginRight:'4px' }}>SUB-ACCOUNTS:</div>
@@ -939,6 +950,16 @@ export default function AccountsPage() {
                       </button>
                     )
                   })}
+                  {isAdmin && (mirrorNewAcct === null ? (
+                    <button onClick={() => setMirrorNewAcct('')} style={{ padding:'6px 14px', borderRadius:'6px', border:'1px dashed var(--border)', background:'transparent', color:'var(--muted)', cursor:'pointer', fontSize:'11px', fontFamily:'DM Mono, monospace' }}>+ New Account</button>
+                  ) : (
+                    <span style={{ display:'inline-flex', gap:'6px', alignItems:'center' }}>
+                      <input value={mirrorNewAcct} onChange={e => setMirrorNewAcct(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') mirrorAddAccount(); if (e.key === 'Escape') setMirrorNewAcct(null) }}
+                        placeholder="ACCOUNT NAME" autoFocus style={{ background:'var(--surface)', border:'1px solid var(--gold)', borderRadius:'6px', padding:'6px 12px', color:'var(--text)', fontSize:'11px', fontFamily:'DM Mono, monospace', width:'150px', outline:'none' }} />
+                      <button onClick={mirrorAddAccount} className="btn btn-primary" style={{ padding:'6px 12px', fontSize:'11px' }}>Add</button>
+                      <button onClick={() => setMirrorNewAcct(null)} className="btn btn-ghost" style={{ padding:'6px 10px', fontSize:'11px' }}>✕</button>
+                    </span>
+                  ))}
                 </div>
               )
             })()}

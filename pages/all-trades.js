@@ -590,6 +590,17 @@ export default function AllTradesPage() {
                             <td style={{ paddingLeft:'20px' }}>
                               <div style={{ fontSize:'11px', fontFamily:'DM Mono, monospace', fontWeight:600, color: isSub?'var(--gold)':'var(--accent)', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{acctLabel}</div>
                               <div style={{ fontSize:'9px', color:'var(--muted)', fontFamily:'DM Mono, monospace' }}>Entry: Rs.{toINRd(r.entryPrice)} · {trade.entry_date?.slice(0,10)}</div>
+                              {r.exitPrice && (r.totalSold > 0 || trade.status === 'CLOSED') && (() => {
+                                // Exit = weighted average of all sells so far; date = latest sell (or exit date)
+                                const lastSell = r.execs.reduce((d, e) => (!d || String(e.date) > d) ? String(e.date) : d, null)
+                                const exitDate = (lastSell || trade.exit_date || '').slice(0,10)
+                                const partial = trade.status !== 'CLOSED'
+                                return (
+                                  <div style={{ fontSize:'9px', color: partial ? 'var(--gold)' : 'var(--muted)', fontFamily:'DM Mono, monospace' }}>
+                                    Exit{partial ? ' (partial)' : ''}: Rs.{toINRd(r.exitPrice)}{exitDate ? ` · ${exitDate}` : ''}
+                                  </div>
+                                )
+                              })()}
                             </td>
                             <td className="num">{toINR(r.originalQty)}</td>
                             <td className="num" style={{ fontWeight:700, color: r.currentQty===0?'var(--bear)':r.currentQty<r.originalQty?'var(--gold)':'var(--text)' }}>{toINR(r.currentQty)}</td>

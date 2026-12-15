@@ -10,6 +10,7 @@ import Sidebar from '../components/Sidebar'
 import { cachedJson, getPrices } from '../lib/clientCache'
 import { getOwnData } from '../lib/ownData'
 import { useRiskData } from '../lib/useRiskData'
+import { mtfInterest } from '../lib/riskCalc'
 import PortfolioTickerTable from '../components/PortfolioTickerTable'
 
 const ADMIN = 'gogoaheadgo@gmail.com'
@@ -438,16 +439,12 @@ export default function Dashboard() {
     return num.toLocaleString('en-IN', { minimumFractionDigits:2, maximumFractionDigits:2 })
   }
 
-  const calcMTF = (tradeList) => tradeList.reduce((s,t) => {
-    if (!t.mtf_interest_rate||!t.entry_date) return s
-    const totalVal = Number(t.invested_capital) || (Number(t.entry_price)*Number(t.quantity))
-    if (!totalVal) return s
-    const margin = Number(t.actual_investment) || 0
-    const base = margin > 0 ? totalVal - margin : totalVal
-    if (base<=0) return s
-    const end = t.status==='CLOSED'&&t.exit_date ? new Date(t.exit_date) : new Date()
-    return s + (base*t.mtf_interest_rate*Math.max(1,differenceInDays(end,new Date(t.entry_date))))/36500
-  }, 0)
+  // MTF interest: each sold part charged until its sell date, the rest until exit / today (lib/riskCalc)
+  const calcMTF = (tradeList, execList = allExecs) => {
+    const byTrade = {}
+    execList.forEach(e => { (byTrade[e.trade_id] = byTrade[e.trade_id] || []).push(e) })
+    return tradeList.reduce((s,t) => s + mtfInterest(t, byTrade[t.id] || []), 0)
+  }
 
   const calcRealised = (tradeList, execList) => tradeList.reduce((sum,t) => {
     const execs = execList.filter(e=>e.trade_id===t.id)
@@ -588,36 +585,36 @@ export default function Dashboard() {
 
   // Build per-account breakdown — each own account separately + each mirrored subscriber
   const ownAccountNames = [...new Set(trades.map(t => t.account).filter(Boolean))]
-  const subscriberBreakdown = isAdmin ? [
+  // Subscribers see only their own accounts (used by Monthly P&L by Account)
+  const subscriberBreakdown = [
     ...ownAccountNames.map(accName => ({
       name: accName,
       trades: trades.filter(t => t.account === accName),
       execs: allOwnExecs.filter(e => trades.filter(t=>t.account===accName).some(t=>t.id===e.trade_id)),
       isOwn: true,
     })),
-    ...mirroredAccounts.map(m=>{
-      const subTrades = allMirroredTrades.filter(t => (mirroredTrades[m.subscriber_id]||[]).some(mt=>mt.id===t.id))
+    // Each subscriber is one row under their name; it covers all their sub-accounts
+    ...(!isAdmin ? [] : [
+    ...mirroredAccounts.map(m => {
+      const ids = new Set((mirroredTrades[m.subscriber_id] || []).map(mt => mt.id))
       return {
-        name:(m.subscriber_name||m.subscriber_email||'').split(' ')[0]+"'s",
-        trades: subTrades,
-        execs: allMirroredExecs.filter(e => (mirroredTrades[m.subscriber_id]||[]).some(mt=>mt.id===e.trade_id)),
+        name: (m.subscriber_name || m.subscriber_email || '').split(' ')[0] + "'s",
+        trades: allMirroredTrades.filter(t => ids.has(t.id)),
+        execs: allMirroredExecs.filter(e => ids.has(e.trade_id)),
         isOwn: false,
       }
     }),
     ...allSubscribers
       .filter(s => !mirroredAccounts.some(m => m.subscriber_id === s.id) && s.id !== ownUserId)
-      .map(s => {
-        const subTrades = mirroredTrades[s.id] || []
-        const subExecs = mirroredExecs[s.id] || []
-        return {
-          name: s.name + "'s",
-          trades: subTrades,
-          execs: subExecs,
-          isOwn: false,
-          isFetched: false,
-        }
-      })
-  ] : []
+      .map(s => ({
+        name: s.name + "'s",
+        trades: mirroredTrades[s.id] || [],
+        execs: mirroredExecs[s.id] || [],
+        isOwn: false,
+        isFetched: false,
+      }))
+    ]),
+  ]
 
   const breakdownRows = useMemo(() =>
     subscriberBreakdown.map(({ name, trades: t, execs: e, isOwn, isFetched = true }) => {
@@ -627,7 +624,7 @@ export default function Dashboard() {
         _closed: t.filter(x => x.status === 'CLOSED').length,
         _unr: calcUnrealised(t, e),
         _rel: calcRealised(t, e),
-        _mtf: calcMTF(t),
+        _mtf: calcMTF(t, e),
       }
     }), [subscriberBreakdown]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -936,11 +933,6 @@ export default function Dashboard() {
               <StatCard label="Unrealised P&L" value={`${totalUnrealised>=0?'+':'−'}Rs.${fmtINR(Math.abs(totalUnrealised))}`} color={totalUnrealised>=0?'var(--bull)':'var(--bear)'} sub={`${openTrades.length} open positions`} />
               <StatCard label="Realised P&L" value={`${totalRealised>=0?'+':'−'}Rs.${fmtINR(Math.abs(totalRealised))}`} color={totalRealised>=0?'var(--bull)':'var(--bear)'} sub={`${closedTrades.length} closed trades`} />
               <StatCard label="Win Rate" value={`${winRate}%`} color="var(--accent)" sub={`${wins.length}W · ${closedTrades.length-wins.length}L`} />
-              {edgeScore && (
-                <StatCard label="Edge Score" value={`${edgeScore.grade} · ${edgeScore.score}`}
-                  color={edgeScore.grade === 'A+' || edgeScore.grade === 'A' ? 'var(--bull)' : edgeScore.grade === 'B+' || edgeScore.grade === 'B' ? 'var(--gold)' : 'var(--bear)'}
-                  sub={selectedFY === 'ALL' ? 'all time' : 'this period'} />
-              )}
               <StatCard label="Fund Deployed" value={`Rs.${fmtINR(fundDeployed)}`} color="var(--accent)" sub={`across ${openTrades.length} open trades`} />
               <StatCard label="MTF Interest" value={`Rs.${fmtINR(totalMTF)}`} color="var(--gold)" sub="Accrued" />
               <StatCard label="Total Trades" value={allTrades.length} sub={`${openTrades.length} open · ${closedTrades.length} closed`} />
@@ -1131,7 +1123,7 @@ export default function Dashboard() {
                     const accExecs = sharedExecsFiltered.filter(e => accTrades.some(t => t.id === e.trade_id))
                     const unr = calcUnrealised(accTrades, accExecs)
                     const rel = calcRealised(accTrades, accExecs)
-                    const mtf = calcMTF(accTrades)
+                    const mtf = calcMTF(accTrades, accExecs)
                     const open = accTrades.filter(t=>t.status==='OPEN').length
                     const closed = accTrades.filter(t=>t.status==='CLOSED').length
                     return (
@@ -1192,8 +1184,8 @@ export default function Dashboard() {
               </div>
             </div>
 
-            {/* ADMIN: monthly realised P&L per account */}
-            {isAdmin && subscriberBreakdown.length > 0 && (() => {
+            {/* Monthly realised P&L per account (admin: all accounts; subscriber: own accounts) */}
+            {subscriberBreakdown.length > 0 && (() => {
               const cell = v => v === 0 ? <span style={{ color:'var(--muted)' }}>—</span>
                 : <span style={{ color: v > 0 ? 'var(--bull)' : 'var(--bear)', fontWeight:600 }}>{v > 0 ? '+' : '−'}{toINR(Math.abs(v))}</span>
               const td = { padding:'7px 8px', textAlign:'right', fontFamily:'DM Mono, monospace', fontSize:'11px', whiteSpace:'nowrap' }

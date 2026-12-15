@@ -13,6 +13,7 @@ const ADMIN_EMAIL = 'gogoaheadgo@gmail.com'
 //   PUT    trade      → edit / close   ({ id, ...updates })
 //   POST   execution  → exit (sell)    ({ trade_id, type, quantity, price, date })
 //   DELETE execution  → remove a sell  ({ id })
+//   POST   account    → new account    ({ name })
 export default async function handler(req, res) {
   setCors(res)
   if (req.method === 'OPTIONS') return res.status(200).end()
@@ -43,6 +44,16 @@ export default async function handler(req, res) {
       if (fields.status === 'CLOSED' || fields.exit_date) updateMfeMaeForTrade(adminSupabase, data.id)
       return res.status(200).json(data)
     }
+  }
+
+  if (entity === 'account' && req.method === 'POST') {
+    const name = String(fields.name || '').trim().toUpperCase()
+    if (!name) return res.status(400).json({ error: 'Name required' })
+    const { data: dup } = await adminSupabase.from('accounts').select('id').eq('user_id', subscriberId).eq('name', name).maybeSingle()
+    if (dup) return res.status(400).json({ error: `Account ${name} already exists` })
+    const { data, error: e } = await adminSupabase.from('accounts').insert([{ user_id: subscriberId, name, available_fund: 0 }]).select().single()
+    if (e) return res.status(500).json({ error: e.message })
+    return res.status(200).json(data)
   }
 
   if (entity === 'execution') {
