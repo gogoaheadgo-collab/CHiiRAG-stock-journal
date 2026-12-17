@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react'
+import { tickerLines } from '../lib/tickerSummary'
 
 const mono = 'DM Mono, monospace'
 const toINR0 = n => Math.round(Number(n || 0)).toLocaleString('en-IN')
@@ -39,23 +40,7 @@ export function TopScrollX({ style, children }) {
 export default function PortfolioTickerTable({ portfolios, portfolioData }) {
   const [sort, setSort] = useState(null) // { key: 'symbol' | `${portfolioId}:ps` | `${portfolioId}:gp`, dir }
 
-  const lines = useMemo(() => {
-    const map = {}
-    portfolios.forEach(p => {
-      const cap = portfolioData[p.id]?.summary?.capital
-      const size = cap > 0 ? cap : null
-      // Open positions only: a portfolio that has no open position in the ticker shows —
-      ;(portfolioData[p.id]?.rows || []).filter(r => r.status === 'Open').forEach(r => {
-        const x = map[r.symbol] || (map[r.symbol] = { symbol: r.symbol, cells: {} })
-        const c = x.cells[p.id] || (x.cells[p.id] = { open: 0, gross: null, size })
-        const legs = r.legs.filter(l => !l.excluded)
-        c.open += legs.reduce((s,l) => s + (l.openValue || 0), 0)
-        const priced = legs.filter(l => l.sellValue !== null && l.sellValue !== undefined)
-        if (priced.length) c.gross = (c.gross || 0) + priced.reduce((s,l) => s + l.sellValue - l.netBuy, 0)
-      })
-    })
-    return Object.values(map)
-  }, [portfolios, portfolioData])
+  const lines = useMemo(() => tickerLines(portfolios, portfolioData), [portfolios, portfolioData])
 
   // Default order: highest Position Size in the first portfolio
   const firstId = portfolios[0]?.id

@@ -5,11 +5,12 @@ import {
 } from 'react-native'
 import {
   getTrades, getExecutionsForTrades, getStockPrices, getAdminMirror,
-  getSubscriberTrades, getSharedAccountTrades,
+  getSubscriberTrades, getSharedAccountTrades, getTickerSummary,
 } from '../../lib/api'
 import { useAuth } from '../../context/AuthContext'
 import { readSnap, writeSnap } from '../../lib/snapshot'
 import { useAutoRefresh } from '../../lib/useAutoRefresh'
+import TickerSummary, { TickerSummaryData } from '../../components/TickerSummary'
 import { colors, font, spacing, radius } from '../../lib/theme'
 
 const fmt0  = (n: number) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })
@@ -273,9 +274,11 @@ export default function DashboardScreen() {
   const snapKey = uid ? `dash_${uid}_${isAdmin ? 'a' : 'u'}` : ''
 
   const fresh = useRef(false)
+  const [tickerSum, setTickerSum] = useState<TickerSummaryData | null>(null)
   const [refreshFailed, setRefreshFailed] = useState(false)   // last server refresh failed → saved data on screen
   // Put a full data set on screen (from the saved copy or from the server)
   const apply = useCallback((d: any) => {
+    if (d.tickerSummary) setTickerSum(d.tickerSummary)   // keep the last good one if this fetch failed
     setOwnTrades(d.own || [])
     setOwnExecsMap(d.ownExMap || {})
     if (isAdmin) {
@@ -331,8 +334,10 @@ export default function DashboardScreen() {
             return { sharedList, sExMap }
           })()
 
-      const [ownData, other] = await Promise.all([ownPromise, otherPromise])
-      const data = { ...ownData, ...other }
+      // Ticker-wise Summary is optional: a failure here must not block the rest of the Dashboard
+      const sumPromise = getTickerSummary().catch(() => undefined)
+      const [ownData, other, tickerSummary] = await Promise.all([ownPromise, otherPromise, sumPromise])
+      const data: any = { ...ownData, ...other, ...(tickerSummary ? { tickerSummary } : {}) }
       fresh.current = true
       setRefreshFailed(false)
       apply(data)
@@ -552,6 +557,14 @@ export default function DashboardScreen() {
       {/* ── P&L Calendar ── */}
       <Text style={s.sectionTitle}>P&L CALENDAR</Text>
       <PnLCalendar trades={allTrades} execsMap={allExecsMap} resultAnnouncements={resultAnnouncements} />
+
+      {/* ── Ticker-wise Summary (open positions per Risk Management portfolio / account) ── */}
+      {tickerSum && tickerSum.portfolios.length > 0 && tickerSum.lines.length > 0 && (
+        <>
+          <Text style={s.sectionTitle}>TICKER-WISE SUMMARY</Text>
+          <TickerSummary data={tickerSum} />
+        </>
+      )}
 
       {/* ── Account Breakdown ── */}
       {breakdown.length > 0 && (

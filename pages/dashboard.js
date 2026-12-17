@@ -1324,8 +1324,8 @@ export default function Dashboard() {
             })()}
 
             {/* Ticker-wise summary across Risk Management portfolios */}
-            {!risk.loading && risk.portfolios.length > 0 && (
-              <PortfolioTickerTable portfolios={risk.portfolios} portfolioData={risk.portfolioData} />
+            {!risk.loading && risk.summaryPortfolios.length > 0 && (
+              <PortfolioTickerTable portfolios={risk.summaryPortfolios} portfolioData={risk.portfolioData} />
             )}
 
             {/* OPEN POSITIONS TABLE */}

@@ -137,6 +137,8 @@ export const deleteMtfRate  = (id: string) => apiFetch('mtf-rates', { method: 'D
 
 // ── Admin ────────────────────────────────────────────────────────────────────
 export const getAdminMirror      = ()            => apiFetch('admin/mirror')
+// Ticker-wise Summary (Risk Management portfolios, open positions) — same numbers as the web Dashboard
+export const getTickerSummary    = ()            => apiFetch('ticker-summary')
 export const getSubscribers      = ()            => apiFetch('admin/subscribers')
 export const getPendingUsers     = ()            => apiFetch('admin/pending-users')
 export const approveUser         = (user_id: string, status: string) =>
