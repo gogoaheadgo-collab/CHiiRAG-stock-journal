@@ -10,6 +10,7 @@ import {
 } from '../../lib/api'
 import { useAuth } from '../../context/AuthContext'
 import { readSnap, writeSnap } from '../../lib/snapshot'
+import { useAutoRefresh } from '../../lib/useAutoRefresh'
 import { colors, font, spacing, radius } from '../../lib/theme'
 import ExecutionPanel from '../../components/ExecutionPanel'
 import { getCurrentQty, getUnrealisedPnl, getRealisedPnl } from '../../lib/calculations'
@@ -72,6 +73,7 @@ export default function AccountsScreen() {
   const snapKey = session?.user?.id ? `acc_${session.user.id}_${isAdmin ? 'a' : 'u'}` : ''
 
   const fresh = useRef(false)
+  const [refreshFailed, setRefreshFailed] = useState(false)   // last server refresh failed → saved data on screen
   // Put a full data set on screen (from the saved copy or from the server)
   const apply = useCallback((d: any) => {
     setAccounts(d.accounts || [])
@@ -141,12 +143,13 @@ export default function AccountsScreen() {
       const [ownData, other] = await Promise.all([ownPromise, otherPromise])
       const data = { ...ownData, ...other }
       fresh.current = true
+      setRefreshFailed(false)
       apply(data)
       if (snapKey) writeSnap(snapKey, data)
 
       // Fetch live prices for ALL open trades (own + mirrored/shared)
       getStockPrices(openTickersOf(data)).then(px => setLivePrices(prev => ({ ...prev, ...px })))
-    } catch { /* empty */ }
+    } catch { setRefreshFailed(true) }
     finally { setLoading(false); setRefreshing(false) }
   }, [isAdmin, apply, snapKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -164,6 +167,8 @@ export default function AccountsScreen() {
   }, [snapKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load() }, [load])
+  // Reload when this tab comes back into view or the app returns from the background
+  useAutoRefresh(load)
 
   useEffect(() => {
     if (!addTradeModal) { setTickerSuggestions([]); setShowSuggestions(false); return }
@@ -323,6 +328,11 @@ export default function AccountsScreen() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load() }} tintColor={colors.accent} />}
         contentContainerStyle={s.list}
       >
+        {refreshFailed && (
+          <Text style={{ color:'#b45309', backgroundColor:'rgba(245,158,11,0.12)', borderRadius:6, padding:8, marginBottom:10, fontSize:12 }}>
+            Couldn't refresh — showing saved data. Pull down to try again.
+          </Text>
+        )}
         {/* Add account button */}
         {isAdmin && (
           <TouchableOpacity style={s.addAcctBtn} onPress={() => setAddAcctModal(true)}>

@@ -9,6 +9,7 @@ import {
 } from '../../lib/api'
 import { useAuth } from '../../context/AuthContext'
 import { readSnap, writeSnap } from '../../lib/snapshot'
+import { useAutoRefresh } from '../../lib/useAutoRefresh'
 import { colors, font, spacing, radius } from '../../lib/theme'
 
 const fmt0  = (n: number) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })
@@ -272,6 +273,7 @@ export default function DashboardScreen() {
   const snapKey = uid ? `dash_${uid}_${isAdmin ? 'a' : 'u'}` : ''
 
   const fresh = useRef(false)
+  const [refreshFailed, setRefreshFailed] = useState(false)   // last server refresh failed → saved data on screen
   // Put a full data set on screen (from the saved copy or from the server)
   const apply = useCallback((d: any) => {
     setOwnTrades(d.own || [])
@@ -332,14 +334,16 @@ export default function DashboardScreen() {
       const [ownData, other] = await Promise.all([ownPromise, otherPromise])
       const data = { ...ownData, ...other }
       fresh.current = true
+      setRefreshFailed(false)
       apply(data)
       if (snapKey) writeSnap(snapKey, data)
 
       const allForPrices = isAdmin
         ? [...data.own, ...Object.values(data.mMap || {}).flatMap((v: any) => v.trades)]
         : [...data.own, ...(data.sharedList || [])]
-      if (!pricesLoaded.current) { fetchPrices(allForPrices); pricesLoaded.current = true }
-    } catch { /* empty */ }
+      // Prices are kept 15 min in memory (lib/api), so this only fetches tickers that are new or stale
+      fetchPrices(allForPrices); pricesLoaded.current = true
+    } catch { setRefreshFailed(true) }
     finally { setLoading(false); setRefreshing(false) }
   }, [isAdmin, fetchPrices, apply, snapKey])
 
@@ -358,6 +362,8 @@ export default function DashboardScreen() {
   }, [snapKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load() }, [load])
+  // Reload when this tab comes back into view or the app returns from the background
+  useAutoRefresh(load)
 
   useEffect(() => {
     const BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://smk-stock-journal.vercel.app'
@@ -493,6 +499,11 @@ export default function DashboardScreen() {
       showsVerticalScrollIndicator={false}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}
     >
+      {refreshFailed && (
+        <Text style={{ color:'#b45309', backgroundColor:'rgba(245,158,11,0.12)', borderRadius:6, padding:8, marginBottom:10, fontSize:12 }}>
+          Couldn't refresh — showing saved data. Pull down to try again.
+        </Text>
+      )}
       {/* Greeting */}
       <View style={s.greetCard}>
         <Text style={s.greetHi}>{getGreeting()}, {userName}!</Text>
