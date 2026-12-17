@@ -6,6 +6,8 @@ import { differenceInDays } from 'date-fns'
 import Sidebar from '../components/Sidebar'
 import { FilterDropdown } from '../components/TableFilter'
 import { cachedJson, clearDataCache, getPrices } from '../lib/clientCache'
+import { useRiskData } from '../lib/useRiskData'
+import PortfolioTickerTable from '../components/PortfolioTickerTable'
 
 const ADMIN_EMAIL = 'gogoaheadgo@gmail.com'
 const toINR = n => Number(n||0).toLocaleString('en-IN', { maximumFractionDigits:0 })
@@ -15,6 +17,7 @@ export default function AllTradesPage() {
   const router = useRouter()
   const [session, setSession] = useState(null)
   const [isAdmin, setIsAdmin] = useState(false)
+  const risk = useRiskData(session, isAdmin)
   const [loading, setLoading] = useState(false)
   const [ownTrades, setOwnTrades] = useState([])
   const [ownExecs, setOwnExecs] = useState({})
@@ -487,6 +490,11 @@ export default function AllTradesPage() {
                 subColor="var(--gold)"
               />
             </div>
+
+            {/* Ticker-wise summary across Risk Management portfolios (same as Dashboard) */}
+            {!risk.loading && risk.summaryPortfolios.length > 0 && (
+              <PortfolioTickerTable portfolios={risk.summaryPortfolios} portfolioData={risk.portfolioData} />
+            )}
 
             {/* ── Ticker Summary ── */}
             <div style={{ background:'var(--surface)', border:'1px solid var(--border)', borderRadius:'8px', padding:'20px', marginBottom:'20px' }}>
